@@ -40,6 +40,12 @@ Key decisions:
 - The fixed reward amount must be approved before activation using observed business economics, expenses, debt, reserves, existing liabilities, and impact on the $2,400 / $3,000 / $3,500 financial milestones.
 - Profitability may determine the program-wide reward amount before launch, never an individual customer's entitlement.
 
+## Inline product catalog
+
+Builda includes an owner-only Telegram inline catalog. Categories and product navigation use callback buttons in the normal chat; no Mini App or web dashboard is involved. Categories are flat and customizable, products require a category, and categories remain after a product is archived. Retail prices can be configured separately for g, eighth, quarter, half, oz, qp, hp and p.
+
+The catalog is deliberately separate from accounting. It stores product organization, archive status and reference retail price tiers; it does not calculate or post financial transactions. Sales, weighted-average inventory cost, COGS, cash, receivables, liabilities, journal entries and reporting remain under the existing deterministic engine. Catalog data is encrypted into owner backups alongside the ledger.
+
 ## Product boundaries
 
 - Telegram private chat is the only user interface.

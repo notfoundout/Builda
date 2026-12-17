@@ -18,10 +18,10 @@ export async function handleUpdate(update, { api, store, ownerId }) {
 
   if (callback) {
     try {
+      await api.answerCallback(callback.id);
       const result = await executeCallback(callback.data, {
         store, ownerId, updateId: update.update_id, today: dayAt(Date.now()),
       });
-      await api.answerCallback(callback.id);
       if (result.action === 'backup') {
         const backup = await store.backup(ownerId);
         await api.sendDocument(chat.id, `builda-backup-${new Date().toISOString().slice(0,10)}.json`, JSON.stringify(backup));

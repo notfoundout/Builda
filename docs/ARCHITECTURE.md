@@ -8,6 +8,16 @@
 - One active polling process is enforced with a PostgreSQL advisory lock.
 - The bot accepts only the configured Telegram user ID in a private chat.
 
+## Product catalog and Telegram interaction
+
+The owner menu uses Telegram inline keyboards and edits the current bot message for category and product navigation. There is no Mini App or web storefront. Catalog controls remain inside the existing private-owner authorization boundary.
+
+Catalog categories, product-to-category assignments, archive status and retail price tiers live in separate PostgreSQL catalog tables. Categories are flat and customizable. A product must be assigned to a category before it is registered in the catalog. Archiving hides a product from active catalog browsing but does not delete its category, inventory, journal entries or financial history.
+
+Retail prices are configured independently for g, eighth, quarter, half, oz, qp, hp and p. Each product/unit pair has one current price; updating one tier does not overwrite the others. These are catalog reference prices. They do not silently create sales, receipts, discounts or accounting entries. Recorded sales continue to require the explicit amount and settlement fields validated by the existing domain engine.
+
+Catalog metadata is included in encrypted owner backups and restored with the ledger. Existing ledger products created before categorization remain intact and appear in a separate “Needs category” list until assigned.
+
 ## Financial integrity
 
 The original deterministic domain engine remains the accounting authority. It is not rewritten by the Telegram layer. All events are replayed through the same engine before a write is committed.

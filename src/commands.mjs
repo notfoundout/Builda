@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { dayAt, BuildaError } from '../builda-engine.mjs';
 import { businessRecommendations, replenishmentAssessment } from './recommendations.mjs';
 import { rewardReview } from '../builda-loyalty.mjs';
+import { catalogHome, categoryScreen, productScreen, priceScreen, archivedScreen, uncategorizedScreen, catalogHelp } from './catalog.mjs';
 
 const parse = (raw) => raw.split('|').map((x) => x.trim());
 const amount = (value) => /^\d{1,9}(\.\d{1,2})?$/.test(value);
@@ -15,6 +16,7 @@ const menu = [
   [{ text: 'Financial summary', callback_data: 'report' }, { text: 'Inventory', callback_data: 'stock' }],
   [{ text: 'Recommendations', callback_data: 'recommend' }, { text: 'Customers', callback_data: 'customers' }],
   [{ text: 'Replenishment', callback_data: 'replenish' }, { text: 'Credits', callback_data: 'creditbalance' }],
+  [{ text: 'Products & prices', callback_data: 'catalog' }],
   [{ text: 'Loyalty', callback_data: 'loyalty' }, { text: 'Help', callback_data: 'help' }],
 ];
 
@@ -37,7 +39,14 @@ Quick views
 
 Record activity (use | between fields)
 /account Name | business or personal | opening balance
-/product Product name
+/category Category name
+/categoryrename Old name | New name
+/product Product name | Category name
+/categorize Existing product | Category name
+/price Product name | g, eighth, quarter, half, oz, qp, hp or p | amount
+/archiveproduct Product name
+/restoreproduct Product name
+/catalog — inline product and category menu
 /newcustomer Name | contact (optional) | note (optional)
 /opening Product | quantity | g or oz | total cost
 /purchase Product | quantity | g or oz | total cost | amount paid | business account | supplier
@@ -84,13 +93,62 @@ export async function executeText(text, { store, ownerId, updateId, today = dayA
       return { text: 'Builda is ready. Select a view or send a command.', keyboard: mainMenu };
     case 'help':
       return { text: commandHelp, keyboard: mainMenu };
+    case 'catalog': {
+      const [{ state }, catalog] = await Promise.all([stateResult(), store.getCatalog(ownerId)]);
+      return catalogHome(catalog, state.products);
+    }
     case 'account':
       requireFields(3, '/account Name | business or personal | opening balance');
       if (!['business', 'personal'].includes(values[1]) || !amount(values[2])) throw new BuildaError('Enter a valid account domain and USD amount.');
       return append({ kind: 'account', date: today, name: values[0], domain: values[1], amount: values[2] });
-    case 'product':
-      if (!raw.trim()) throw new BuildaError('Syntax: /product Product name');
-      return append({ kind: 'product', date: today, name: raw.trim() });
+    case 'category': {
+      if (!raw.trim()) throw new BuildaError('Syntax: /category Category name');
+      const category = await store.createCatalogCategory(ownerId, raw.trim());
+      return { text: 'Category created: ' + safe(category.name), keyboard: mainMenu };
+    }
+    case 'categoryrename': {
+      requireFields(2, '/categoryrename Old name | New name');
+      const category = await store.renameCatalogCategory(ownerId, values[0], values[1]);
+      return { text: 'Category renamed to ' + safe(category.name) + '. Products remain assigned to it.', keyboard: mainMenu };
+    }
+    case 'product': {
+      requireFields(2, '/product Product name | Category name');
+      const catalog = await store.getCatalog(ownerId);
+      const category = catalog.categories.find((item) => customerKey(item.name) === customerKey(values[1]));
+      if (!category) throw new BuildaError('Create that category first with /category Category name.');
+      const { state } = await stateResult();
+      const existing = state.products.some((product) => customerKey(product.name) === customerKey(values[0]));
+      if (!existing) {
+        await append({ kind: 'product', date: today, name: values[0] });
+      }
+      const registered = await store.registerCatalogProduct(ownerId, existing
+        ? state.products.find((product) => customerKey(product.name) === customerKey(values[0])).name
+        : values[0], category.name);
+      return { text: (existing ? 'Existing inventory product categorized' : 'Product created and categorized') +
+        ': ' + safe(registered.name) + ' → ' + safe(category.name) + '.', keyboard: mainMenu };
+    }
+    case 'categorize': {
+      requireFields(2, '/categorize Existing product | Category name');
+      const registered = await store.registerCatalogProduct(ownerId, values[0], values[1]);
+      return { text: 'Product categorized: ' + safe(registered.name) + '.', keyboard: mainMenu };
+    }
+    case 'price': {
+      requireFields(3, '/price Product name | unit | amount');
+      if (!amount(values[2])) throw new BuildaError('Enter a valid USD price with up to two decimals.');
+      const price = await store.setCatalogPrice(ownerId, values[0], values[1].toLowerCase(), values[2]);
+      return { text: 'Price updated: ' + safe(values[0]) + ' — ' + safe(price.unit) + ' — ' + dollars(price.priceCents) + '.', keyboard: mainMenu };
+    }
+    case 'archiveproduct':
+    case 'restoreproduct': {
+      requireFields(1, '/' + command + ' Product name');
+      const catalog = await store.getCatalog(ownerId);
+      const product = catalog.products.find((item) => customerKey(item.name) === customerKey(raw.trim()));
+      if (!product) throw new BuildaError('Catalog product not found.');
+      await store.setCatalogArchived(ownerId, product.id, command === 'archiveproduct');
+      return { text: command === 'archiveproduct'
+        ? 'Product archived from the catalog. Inventory and financial history are unchanged; its category is retained.'
+        : 'Product restored to the catalog.', keyboard: mainMenu };
+    }
     case 'newcustomer':
       requireFields(1, '/newcustomer Name | contact (optional) | note (optional)');
       return append({ kind: 'customer', date: today, customerId: randomUUID(), name: values[0], contact: values[1] ?? '', note: values[2] ?? '' });
@@ -337,6 +395,52 @@ export async function executeText(text, { store, ownerId, updateId, today = dayA
 }
 
 export async function executeCallback(data, context) {
+  if (data === 'catalog') return executeText('/catalog', context);
+  if (data.startsWith('catalog:')) {
+    const [, action, id] = data.split(':');
+    const { store, ownerId, today = dayAt(Date.now()) } = context;
+    if (action === 'help') return catalogHelp(id);
+    const [{ state }, catalog] = await Promise.all([
+      store.state(ownerId, today),
+      store.getCatalog(ownerId),
+    ]);
+    if (action === 'category') {
+      const category = catalog.categories.find((item) => item.id === id);
+      if (!category) throw new BuildaError('Category not found.');
+      return categoryScreen(category, catalog, state.products);
+    }
+    if (action === 'product' || action === 'prices' || action === 'archive') {
+      const product = catalog.products.find((item) => item.id === id);
+      if (!product) throw new BuildaError('Catalog product not found.');
+      if (action === 'prices') return priceScreen(product);
+      if (action === 'archive') {
+        await store.setCatalogArchived(ownerId, product.id, !product.archived);
+        const refreshed = await store.getCatalog(ownerId);
+        return productScreen(refreshed.products.find((item) => item.id === id), state.products);
+      }
+      return productScreen(product, state.products);
+    }
+    if (action === 'archived') return archivedScreen(catalog);
+    if (action === 'uncategorized') {
+      const registered = new Set(catalog.products.map((product) => product.name));
+      const unassigned = state.products.filter((product) => !registered.has(product.name));
+      return uncategorizedScreen(unassigned);
+    }
+    if (action === 'legacy') {
+      const registered = new Set(catalog.products.map((product) => product.name));
+      const unassigned = state.products.filter((product) => !registered.has(product.name));
+      const index = Number(id);
+      if (!Number.isInteger(index) || index < 0 || index >= unassigned.length)
+        throw new BuildaError('That inventory product could not be found.');
+      const product = unassigned[index];
+      return {
+        text: 'PRODUCT NEEDS A CATEGORY\n\n' + safe(product.name) +
+          '\n\nAssign it with:\n/categorize ' + product.name + ' | Category name',
+        keyboard: { inline_keyboard: [[{ text: 'Back to uncategorized', callback_data: 'catalog:uncategorized' }],
+          [{ text: 'Catalog home', callback_data: 'catalog' }]] },
+      };
+    }
+  }
   const command = data === 'menu' ? 'menu' : data;
   return executeText('/' + command, context);
 }

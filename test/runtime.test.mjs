@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadConfig } from '../src/config.mjs';
-import { executeText } from '../src/commands.mjs';
+import { executeText, executeCallback } from '../src/commands.mjs';
 import { businessRecommendations, replenishmentAssessment } from '../src/recommendations.mjs';
 import { handleUpdate } from '../src/app.mjs';
 import { replay } from '../builda-engine.mjs';
@@ -47,6 +47,51 @@ test('command validation refuses malformed money and missing fields', async () =
   await assert.rejects(executeText('/purchase Flower | 1 | g | 10.00', ctx), /Syntax:/);
 });
 
+test('catalog requires categories, configures exact-cent measurement prices and navigates inline', async () => {
+  const products = [];
+  const catalog = {
+    categories: [{ id: 'category-1', name: 'Flower' }],
+    products: [],
+  };
+  const store = {
+    append: async (_owner, event) => {
+      if (event.kind === 'product') products.push({ name: event.name, weight: 0, cost: 0 });
+      return { duplicate: false, seq: products.length, id: 'ledger-' + products.length };
+    },
+    state: async () => ({ state: { products, customers: [] } }),
+    getCatalog: async () => catalog,
+    registerCatalogProduct: async (_owner, name, categoryName) => {
+      const product = { id: 'catalog-1', name, categoryId: 'category-1', categoryName, archived: false, prices: [] };
+      catalog.products = [product];
+      return product;
+    },
+    setCatalogPrice: async (_owner, name, unit, amount) => {
+      const [whole, fraction = ''] = amount.split('.');
+      const priceCents = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
+      catalog.products[0].prices = [{ unit, priceCents }];
+      return { unit, priceCents };
+    },
+    setCatalogArchived: async (_owner, id, archived) => {
+      catalog.products[0].archived = archived;
+      return { id, archived };
+    },
+  };
+  const ctx = { store, ownerId: '42', updateId: 400, today: '2026-12-16' };
+  await assert.rejects(executeText('/product Flower', ctx), /Category name/);
+  assert.equal(products.length, 0);
+  await executeText('/product Flower | Flower', ctx);
+  assert.equal(products.length, 1);
+  await executeText('/price Flower | eighth | 25.00', ctx);
+  assert.equal(catalog.products[0].prices[0].priceCents, 2500);
+  const home = await executeText('/catalog', ctx);
+  assert.equal(home.keyboard.inline_keyboard[0][0].callback_data, 'catalog:category:category-1');
+  const detail = await executeCallback('catalog:product:catalog-1', ctx);
+  assert.ok(detail.text.includes('⅛ oz — $25.00'));
+  const archived = await executeCallback('catalog:archive:catalog-1', ctx);
+  assert.equal(catalog.products[0].archived, true);
+  assert.match(archived.text, /Status: Archived/);
+});
+
 test('30-day stock review does not create arbitrary markdown prices or buy quantities', () => {
   const state = {
     products: [{ name: 'Slow mover', weight: 10_000_000_000, cost: 1000, sold: 0, revenue: 0, lastSale: null, stockedSince: '2026-10-01' }],
@@ -71,6 +116,31 @@ test('Telegram update handler rejects non-owner and non-private contexts', async
     api, store: {}, ownerId: '42',
   });
   assert.equal(sent, 1);
+});
+
+test('inline catalog callbacks are acknowledged before database reads and edit the same message', async () => {
+  const order = [];
+  const api = {
+    answerCallback: async () => { order.push('ack'); },
+    editMessage: async () => { order.push('edit'); },
+    sendMessage: async () => { order.push('send'); },
+  };
+  const store = {
+    state: async () => { order.push('state'); return { state: { products: [] } }; },
+    getCatalog: async () => { order.push('catalog'); return { categories: [], products: [] }; },
+  };
+  await handleUpdate({
+    update_id: 77,
+    callback_query: {
+      id: 'callback-1',
+      data: 'catalog',
+      from: { id: 42 },
+      message: { message_id: 9, chat: { id: 42, type: 'private' } },
+    },
+  }, { api, store, ownerId: '42' });
+  assert.equal(order[0], 'ack');
+  assert.ok(order.indexOf('ack') < order.indexOf('state'));
+  assert.equal(order.at(-1), 'edit');
 });
 
 test('30-day age is evaluated privately and is not emitted as a legacy stock alert', () => {

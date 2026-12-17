@@ -21,7 +21,41 @@ CREATE TABLE IF NOT EXISTS builda_schema_migrations (
   version INTEGER PRIMARY KEY,
   applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-INSERT INTO builda_schema_migrations(version) VALUES (1) ON CONFLICT DO NOTHING;
+INSERT INTO builda_schema_migrations(version) VALUES (1), (2) ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS builda_catalog_categories (
+  id UUID PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  name TEXT NOT NULL CHECK (length(trim(name)) BETWEEN 1 AND 128),
+  normalized_name TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE(owner_id, id),
+  UNIQUE(owner_id, normalized_name)
+);
+CREATE TABLE IF NOT EXISTS builda_catalog_products (
+  id UUID PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  product_name TEXT NOT NULL,
+  category_id UUID NOT NULL,
+  archived BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE(owner_id, id),
+  UNIQUE(owner_id, product_name),
+  FOREIGN KEY(owner_id, category_id)
+    REFERENCES builda_catalog_categories(owner_id, id)
+);
+CREATE TABLE IF NOT EXISTS builda_catalog_prices (
+  owner_id TEXT NOT NULL,
+  product_id UUID NOT NULL,
+  unit TEXT NOT NULL CHECK (unit IN ('g','eighth','quarter','half','oz','qp','hp','p')),
+  price_cents BIGINT NOT NULL CHECK (price_cents > 0),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY(owner_id, product_id, unit),
+  FOREIGN KEY(owner_id, product_id)
+    REFERENCES builda_catalog_products(owner_id, id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS builda_catalog_products_category
+  ON builda_catalog_products(owner_id, category_id, archived, product_name);
 `;
 import { ledgerKey, seal, unseal } from '../../builda-crypto.mjs';
 import { replay, dayAt, BuildaError, correctionEdits } from '../../builda-engine.mjs';
@@ -76,6 +110,133 @@ export class PostgresStore {
 
   async migrate() {
     await this.pool.query(INITIAL_SCHEMA);
+  }
+
+  async getCatalog(ownerId, client = this.pool) {
+    const owner = String(ownerId);
+    const categoriesResult = await client.query(
+      'SELECT id, name FROM builda_catalog_categories WHERE owner_id=$1 ORDER BY lower(name), name',
+      [owner],
+    );
+    const productsResult = await client.query(
+      `SELECT p.id, p.product_name AS name, p.category_id AS "categoryId",
+              c.name AS "categoryName", p.archived
+       FROM builda_catalog_products p
+       JOIN builda_catalog_categories c
+         ON c.owner_id=p.owner_id AND c.id=p.category_id
+       WHERE p.owner_id=$1
+       ORDER BY lower(c.name), lower(p.product_name), p.product_name`,
+      [owner],
+    );
+    const pricesResult = await client.query(
+      `SELECT product_id AS "productId", unit, price_cents AS "priceCents"
+       FROM builda_catalog_prices WHERE owner_id=$1 ORDER BY product_id, unit`,
+      [owner],
+    );
+    const prices = new Map();
+    for (const row of pricesResult.rows) {
+      if (!prices.has(row.productId)) prices.set(row.productId, []);
+      prices.get(row.productId).push({ unit: row.unit, priceCents: Number(row.priceCents) });
+    }
+    return {
+      categories: categoriesResult.rows,
+      products: productsResult.rows.map((row) => ({
+        ...row,
+        archived: Boolean(row.archived),
+        prices: prices.get(row.id) ?? [],
+      })),
+    };
+  }
+
+  async createCatalogCategory(ownerId, value) {
+    const owner = String(ownerId);
+    const name = String(value ?? '').normalize('NFKC').trim().replace(/\s+/g, ' ');
+    if (!name || name.length > 128) throw new BuildaError('Category name must be 1–128 characters.');
+    const normalized = name.toLocaleLowerCase('en-US');
+    const id = crypto.randomUUID();
+    const result = await this.pool.query(
+      `INSERT INTO builda_catalog_categories(id, owner_id, name, normalized_name)
+       VALUES($1,$2,$3,$4) ON CONFLICT(owner_id, normalized_name) DO NOTHING
+       RETURNING id, name`,
+      [id, owner, name, normalized],
+    );
+    if (!result.rowCount) throw new BuildaError('That category already exists.');
+    return result.rows[0];
+  }
+
+  async renameCatalogCategory(ownerId, oldValue, newValue) {
+    const owner = String(ownerId);
+    const oldName = String(oldValue ?? '').normalize('NFKC').trim().replace(/\s+/g, ' ');
+    const newName = String(newValue ?? '').normalize('NFKC').trim().replace(/\s+/g, ' ');
+    if (!oldName || !newName || newName.length > 128) throw new BuildaError('Enter valid old and new category names.');
+    const result = await this.pool.query(
+      `UPDATE builda_catalog_categories
+       SET name=$3, normalized_name=$4
+       WHERE owner_id=$1 AND normalized_name=$2
+       RETURNING id, name`,
+      [owner, oldName.toLocaleLowerCase('en-US'), newName, newName.toLocaleLowerCase('en-US')],
+    );
+    if (!result.rowCount) throw new BuildaError('Category not found or the new name is already in use.');
+    return result.rows[0];
+  }
+
+  async registerCatalogProduct(ownerId, productValue, categoryValue) {
+    const owner = String(ownerId);
+    const productName = String(productValue ?? '').normalize('NFKC').trim().replace(/\s+/g, ' ');
+    const categoryName = String(categoryValue ?? '').normalize('NFKC').trim().replace(/\s+/g, ' ');
+    if (!productName || !categoryName) throw new BuildaError('A product and category are required.');
+    const { state } = await this.state(owner);
+    const canonicalProduct = state.products.find((product) =>
+      product.name.normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('en-US') ===
+      productName.toLocaleLowerCase('en-US'));
+    if (!canonicalProduct)
+      throw new BuildaError('Create the financial inventory product before adding it to the catalog.');
+    const category = await this.pool.query(
+      'SELECT id FROM builda_catalog_categories WHERE owner_id=$1 AND normalized_name=$2',
+      [owner, categoryName.toLocaleLowerCase('en-US')],
+    );
+    if (!category.rowCount) throw new BuildaError('Category not found. Create it with /category first.');
+    const id = crypto.randomUUID();
+    const result = await this.pool.query(
+      `INSERT INTO builda_catalog_products(id, owner_id, product_name, category_id)
+       VALUES($1,$2,$3,$4)
+       ON CONFLICT(owner_id, product_name) DO UPDATE
+         SET category_id=EXCLUDED.category_id, updated_at=NOW()
+       RETURNING id, product_name AS name, category_id AS "categoryId"`,
+      [id, owner, canonicalProduct.name, category.rows[0].id],
+    );
+    return result.rows[0];
+  }
+
+  async setCatalogPrice(ownerId, productValue, unit, amount) {
+    const owner = String(ownerId);
+    const allowed = ['g', 'eighth', 'quarter', 'half', 'oz', 'qp', 'hp', 'p'];
+    if (!allowed.includes(unit)) throw new BuildaError('Choose g, eighth, quarter, half, oz, qp, hp or p.');
+    const priceCents = cents(amount);
+    if (priceCents <= 0) throw new BuildaError('Catalog prices must be greater than zero.');
+    const product = await this.pool.query(
+      'SELECT id FROM builda_catalog_products WHERE owner_id=$1 AND lower(product_name)=lower($2)',
+      [owner, String(productValue ?? '').normalize('NFKC').trim().replace(/\s+/g, ' ')],
+    );
+    if (!product.rowCount) throw new BuildaError('Catalog product not found. Categorize it first.');
+    await this.pool.query(
+      `INSERT INTO builda_catalog_prices(owner_id, product_id, unit, price_cents)
+       VALUES($1,$2,$3,$4)
+       ON CONFLICT(owner_id, product_id, unit) DO UPDATE
+         SET price_cents=EXCLUDED.price_cents, updated_at=NOW()`,
+      [owner, product.rows[0].id, unit, priceCents],
+    );
+    return { productId: product.rows[0].id, unit, priceCents };
+  }
+
+  async setCatalogArchived(ownerId, productId, archived) {
+    const result = await this.pool.query(
+      `UPDATE builda_catalog_products SET archived=$3, updated_at=NOW()
+       WHERE owner_id=$1 AND id=$2 RETURNING id, archived`,
+      [String(ownerId), productId, Boolean(archived)],
+    );
+    if (!result.rowCount) throw new BuildaError('Catalog product not found.');
+    return result.rows[0];
   }
 
   async events(ownerId, client = this.pool) {
@@ -168,12 +329,21 @@ export class PostgresStore {
     const head = await this.pool.query('SELECT revision FROM builda_ledger_heads WHERE owner_id=$1', [owner]);
     const revision = Number(head.rows[0]?.revision ?? 0);
     if (revision !== rows.length) throw new Error('Ledger revision does not match its event history.');
+    const catalog = await this.getCatalog(owner);
+    const catalogId = crypto.randomUUID();
+    const catalogCreated = Date.now();
+    const key = await ledgerKey(this.secret);
+    const encryptedCatalog = await seal(key, { admin: owner, id: catalogId, created: catalogCreated }, {
+      kind: 'catalogSnapshot',
+      catalog,
+    });
     return {
       format: 'builda-encrypted-ledger-v1',
       ownerId: owner,
       revision,
       exportedAt: new Date().toISOString(),
       events: rows.map((r) => ({ seq: Number(r.seq), id: r.id, created: Number(r.created), event: r.event })),
+      catalog: { id: catalogId, created: catalogCreated, event: encryptedCatalog },
     };
   }
 
@@ -195,6 +365,21 @@ export class PostgresStore {
         decoded.push({ seq: Number(row.seq), id: row.id, created: Number(row.created), event });
       }
       replay(decoded, dayAt(Date.now()));
+      let catalogSnapshot = null;
+      if (backup.catalog) {
+        if (typeof backup.catalog.event !== 'string' || !backup.catalog.event.startsWith('v1.'))
+          throw new Error('Catalog backup is not authenticated and encrypted.');
+        const snapshot = await unseal(key, {
+          admin: owner,
+          id: backup.catalog.id,
+          created: Number(backup.catalog.created),
+          event: backup.catalog.event,
+        });
+        if (snapshot?.kind !== 'catalogSnapshot' || !snapshot.catalog ||
+            !Array.isArray(snapshot.catalog.categories) || !Array.isArray(snapshot.catalog.products))
+          throw new Error('Catalog backup contents are invalid.');
+        catalogSnapshot = snapshot.catalog;
+      }
       let expected = 1;
       for (const row of backup.events) {
         if (Number(row.seq) !== expected++) throw new Error('Backup sequence is incomplete or out of order.');
@@ -204,6 +389,37 @@ export class PostgresStore {
         );
       }
       await client.query('UPDATE builda_ledger_heads SET revision=$2,updated_at=NOW() WHERE owner_id=$1', [owner, backup.events.length]);
+      if (catalogSnapshot) {
+        const existingCatalog = await client.query(
+          `SELECT
+             (SELECT COUNT(*) FROM builda_catalog_categories WHERE owner_id=$1) AS categories,
+             (SELECT COUNT(*) FROM builda_catalog_products WHERE owner_id=$1) AS products`,
+          [owner],
+        );
+        if (Number(existingCatalog.rows[0].categories) || Number(existingCatalog.rows[0].products))
+          throw new Error('Restore requires an empty product catalog.');
+        for (const category of catalogSnapshot.categories) {
+          await client.query(
+            `INSERT INTO builda_catalog_categories(id, owner_id, name, normalized_name)
+             VALUES($1,$2,$3,$4)`,
+            [category.id, owner, category.name, String(category.name).normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('en-US')],
+          );
+        }
+        for (const product of catalogSnapshot.products) {
+          await client.query(
+            `INSERT INTO builda_catalog_products(id, owner_id, product_name, category_id, archived)
+             VALUES($1,$2,$3,$4,$5)`,
+            [product.id, owner, product.name, product.categoryId, Boolean(product.archived)],
+          );
+          for (const price of product.prices ?? []) {
+            await client.query(
+              `INSERT INTO builda_catalog_prices(owner_id, product_id, unit, price_cents)
+               VALUES($1,$2,$3,$4)`,
+              [owner, product.id, price.unit, Number(price.priceCents)],
+            );
+          }
+        }
+      }
       await client.query('COMMIT');
       return { restored: backup.events.length };
     } catch (error) {
