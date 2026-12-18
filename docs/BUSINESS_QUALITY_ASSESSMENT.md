@@ -1,5 +1,9 @@
 # Business Quality Assessment
 
+## Implementation status
+
+This document defines requirements, not proof of implementation. Compare the current code against [Business Quality Implementation Status](BUSINESS-QUALITY-IMPLEMENTATION-STATUS.md) before claiming any capability is complete.
+
 ## Purpose
 
 Builda evaluates the quality and durability of the business that produces its financial results. It is not merely a bookkeeping, inventory, or reporting tool.
@@ -33,11 +37,11 @@ Do not assume frequent customers are necessarily profitable or that high spendin
 
 ### 3. Operational efficiency
 
-Evaluate inventory turnover, age, sell-through, stockout/lost-sales evidence, purchasing cadence, supplier lead times where known, shrinkage, waste, and working capital tied up in stock. Supplier minimum order is one unit for every product; do not request or model supplier-specific minimum order quantities.
+Evaluate inventory turnover, age, sell-through, stockout/lost-sales evidence, purchasing cadence, supplier lead times where known, shrinkage, waste, and working capital tied up in stock. Record supplier-specific lead times and minimum order quantities (MOQ) when known. Unknown supplier terms must remain unknown.
 
 A 30-day inventory age is an evaluation trigger, not an automatic alert, markdown, or disposal instruction. Compare holding, discounting, bundling, liquidation, and continued sale at current price. Estimate net proceeds, contribution, carrying cost, expected time to sale, and the cost of replacing the inventory. Recommend a discount only when evidence supports it and the proposed price does not create an unexplained or avoidable loss.
 
-Replenishment recommendations must account for observed sales velocity, current usable stock, committed/incoming orders, cash obligations, and forecast confidence. Treat supplier minimum order as one unit for every product. Delivery lead time is optional: use it when known to refine reorder timing, but its absence must not block a stock-coverage recommendation. Never invent demand or recommend unsupported quantities.
+Replenishment recommendations must account for observed sales velocity, current usable stock, committed/incoming orders, cash obligations, and forecast confidence. Apply the latest known supplier-specific lead time and MOQ to reorder planning. Missing terms reduce confidence and must be surfaced; do not assume a universal minimum. Never invent demand or recommend unsupported quantities.
 
 ### 4. Financial resilience
 
@@ -116,7 +120,7 @@ The assessment layer is not complete until tests demonstrate that:
 - It does not label a high-revenue, low-contribution customer as highly profitable.
 - It accounts for servicing costs and payment behavior when customer profitability inputs exist, and explicitly marks missing inputs otherwise.
 - It evaluates multiple inventory dispositions and does not automatically markdown stock at day 30.
-- Replenishment calculations account for current stock, incoming orders, demand evidence, the universal one-unit minimum, cash obligations, and uncertainty; unknown delivery lead time reduces timing confidence but does not block recommendations.
+- Replenishment calculations account for current stock, incoming orders, demand evidence, supplier-specific MOQ, cash obligations, and uncertainty; unknown delivery lead time reduces timing confidence but does not block recommendations.
 - Pricing and discount recommendations expose their cost basis, contribution effects, and assumptions.
 - Competitive assessments never invent missing competitor or market data.
 - Downside scenarios can veto recommendations that threaten liquidity or business continuity.
@@ -125,3 +129,13 @@ The assessment layer is not complete until tests demonstrate that:
 - Regression, persistence, authorization, and integration tests cover the new behavior before production deployment.
 
 This document defines product requirements. It does not claim that these capabilities are already implemented. Implementation status must be reported separately and backed by tests.
+
+## Inventory lot and supplier terms
+
+Inventory lots retain receipt date, supplier, original acquisition cost and remaining quantity/cost. FIFO depletion explains the age and provenance of remaining stock; official COGS and carrying value remain weighted-average ledger calculations. A 30-day review includes holding, controlled discount, bundling, liquidation and discontinuation as owner-reviewed alternatives. No markdown is automatic. A weighted-cost floor is not an optimal markdown price; optimal pricing requires observed price-response evidence or an explicit defensible demand assumption.
+
+Supplier-specific lead time and MOQ are optional recorded inputs. Replenishment identifies the latest known supplier, displays recorded terms and surfaces missing terms. It withholds a purchase quantity when incoming stock, available cash or required supplier constraints are not established.
+
+## Disposition decision boundary
+
+The 30-day review surfaces holding, controlled markdown, bundling, liquidation and discontinuation as owner-reviewed alternatives. It may calculate a weighted-cost break-even floor, but does not claim that floor is an optimal markdown price. No demand lift, price elasticity or markdown optimum is inferred without observed price-response evidence. No automatic price changes occur.

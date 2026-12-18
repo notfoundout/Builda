@@ -5,6 +5,7 @@ Builda's Cloudflare runtime uses Telegram webhooks and keeps the existing Postgr
 ## Architecture
 
 - Cloudflare Worker receives Telegram updates at `POST /telegram`.
+- A Cloudflare Cron Trigger runs every minute to expire pending orders and notify the customer and owner; the database lock makes overlapping expiry checks safe.
 - Telegram's `X-Telegram-Bot-Api-Secret-Token` header authenticates webhook requests.
 - The Worker reuses the existing `handleUpdate`, command handlers, ledger reducer, encryption and PostgreSQL store.
 - Cloudflare Hyperdrive connects the Worker to Neon PostgreSQL.
@@ -55,9 +56,10 @@ Also call `setMyCommands` with the command list in `src/telegram.mjs`. The Worke
 - Requests to `/telegram` without the correct Telegram secret header receive HTTP 401.
 - Invalid JSON/update IDs are rejected.
 - A valid owner update is processed; non-owner and non-private chats remain rejected by the shared handler.
+- Customer catalog, cart, checkout reservations, customer-scoped order history, cancellation confirmation, owner order transitions, expiry release, and settled fulfillment work through the same `OrderService` as the polling runtime.
 - Duplicate Telegram updates do not create duplicate ledger events.
 - Credit issuance, adjustments, mixed cash/credit settlement, order stamps, reward review/approval/redemption and correction exceptions behave identically to the polling deployment.
-- Encrypted backup is exported and restored into a separate empty staging database using the same ledger key; compare revision and financial report totals.
+- A full PostgreSQL backup is restored into a separate staging database and checked for ledger, cart, order, reservation and idempotency-table integrity. Separately, the encrypted `/backup` + `/restore` ledger-only path is tested against an empty ledger; it does not restore operational order tables. Compare ledger revision, stock, active reservations, order states and financial report totals.
 - Restart/redeploy the Worker and verify the ledger remains readable and appendable.
 
 ## Rollback
@@ -67,3 +69,9 @@ To return to the polling deployment, first remove the Telegram webhook with `del
 ## Deployment boundary
 
 Repository configuration does not create Cloudflare or Neon accounts, provision a database, create Hyperdrive, enter secrets, or configure Telegram. Those authenticated account actions must be completed in the provider dashboards. Do not treat a successful GitHub build as proof of a live Telegram deployment.
+
+## Connection and migration notes
+
+Use the Neon direct connection string when creating Cloudflare Hyperdrive. Hyperdrive provides Worker-side connection pooling; the repository migration uses a transaction-scoped advisory lock to serialize concurrent schema creation. Keep administrative backup and restore operations on a direct PostgreSQL connection where required. See [Cloudflare's Neon integration guidance](https://developers.cloudflare.com/workers/databases/third-party-integrations/neon/) and [Neon's connection pooling guidance](https://neon.com/docs/connect/connection-pooling).
+
+The repository does not contain live account credentials or a Hyperdrive ID. Replace the placeholder in `wrangler.toml`, configure secrets in the provider dashboard, and complete staging backup/restore before production.

@@ -23,7 +23,7 @@ test('retail selling units convert exactly to the gram-based inventory ledger', 
   assert.equal(weight('0.0000035', 'g'), 3500);
   assert.equal(weight('1', 'oz'), 28_349_523_125, 'historical physical-ounce conversion must remain unchanged');
   assert.equal(quantityInNanograms('1', 'oz'), '28000000000', 'new retail ounce remains exactly 28g');
-  assert.deepEqual(Object.keys(RETAIL_UNITS), Object.keys(expected));
+  assert.deepEqual(Object.keys(RETAIL_UNITS).filter((unit) => unit !== 'unit'), Object.keys(expected));
   assert.deepEqual(inventoryUnitsAvailable(112_000_000_000), [
     { unit: 'g', quantity: 112 }, { unit: 'eighth', quantity: 32 },
     { unit: 'quarter', quantity: 16 }, { unit: 'half', quantity: 8 },
@@ -276,4 +276,18 @@ test('archiving a category blocks new assignments but does not freeze existing a
       quantity: '7', unit: 'g', amount: '20.00', paid: '20.00', account: 'Cash' }, 6),
   ];
   assert.equal(replay(rows, date).products[0].weight, 35_000_000_000);
+});
+
+test('countable inventory is a distinct whole-number dimension',()=>{assert.equal(quantityInNanograms('3','unit'),'3000000000');assert.throws(()=>quantityInNanograms('1.5','unit'),/whole units/);});
+
+test('FIFO lot depletion tracks remaining lot age without replacing weighted-average COGS',()=>{
+ const state=replay([row('account',{name:'Cash',domain:'business',amount:'1000'},1),row('product',{name:'Lot Product'},2),row('openingStock',{product:'Lot Product',quantity:'5',unit:'g',amount:'5'},3),row('purchase',{product:'Lot Product',quantity:'5',unit:'g',amount:'10',paid:'10',account:'Cash',supplier:'Supplier A'},4),row('sale',{product:'Lot Product',quantity:'6',unit:'g',amount:'20',received:'20',method:'pickup',account:'Cash',settled:true},5)],'2026-12-17');
+ assert.equal(state.batches[0].remainingQuantity,'0');assert.equal(state.batches[1].remainingQuantity,'4000000000');
+});
+
+test('countable inventory stays in item units through ledger sales',()=>{const state=replay([row('account',{name:'Cash',domain:'business',amount:'1000'},1),row('product',{name:'Jar'},2),row('productUnit',{product:'Jar',inventoryUnit:'unit'},3),row('openingStock',{product:'Jar',quantity:'3',unit:'unit',amount:'30'},4),row('sale',{product:'Jar',quantity:'1',unit:'unit',amount:'20',received:'20',method:'pickup',account:'Cash',settled:true},5)],date);assert.equal(state.products[0].inventoryUnit,'unit');assert.equal(state.products[0].weight,2000000000);});
+
+test('count quantities accept PostgreSQL scale-zero formatting but reject real fractions', () => {
+  assert.equal(quantityInNanograms('2.000000000','unit'),'2000000000');
+  assert.throws(()=>quantityInNanograms('2.000000001','unit'),/whole units/);
 });

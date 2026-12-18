@@ -9,10 +9,11 @@ export const RETAIL_UNITS = Object.freeze({
   qp: 112_000_000_000,
   hp: 224_000_000_000,
   p: 448_000_000_000,
+  unit: 1_000_000_000,
 });
 export const RETAIL_UNIT_LABELS = Object.freeze({
   g: 'gram', eighth: 'eighth-ounce', quarter: 'quarter-ounce', half: 'half-ounce',
-  oz: 'ounce', qp: 'quarter pound', hp: 'half pound', p: 'pound',
+  oz: 'ounce', qp: 'quarter pound', hp: 'half pound', p: 'pound', unit: 'countable unit',
 });
 const normalized = (value) => String(value ?? '').normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('en-US');
 const decimal = (value, maxPlaces = 9) => {
@@ -23,18 +24,19 @@ const decimal = (value, maxPlaces = 9) => {
 };
 export function quantityInNanograms(quantity, unit) {
   const unitKey = String(unit ?? '').toLowerCase();
-  if (!Object.hasOwn(RETAIL_UNITS, unitKey)) throw new Error('Choose g, eighth, quarter, half, oz, qp, hp or p.');
-  const factorNanograms = RETAIL_UNITS[unitKey];
+  if (!Object.hasOwn(RETAIL_UNITS, unitKey)) throw new Error('Choose g, eighth, quarter, half, oz, qp, hp, p or unit.');
   const { numerator, denominator } = decimal(quantity);
+  if (unitKey === 'unit' && numerator % denominator !== 0n) throw new Error('Countable inventory quantities must be whole units.');
+  const factorNanograms = RETAIL_UNITS[unitKey];
   const exactNanograms = numerator * BigInt(factorNanograms);
   if (exactNanograms % denominator !== 0n) throw new Error('That quantity cannot be represented exactly in the inventory unit.');
   const nanograms = exactNanograms / denominator;
   if (nanograms <= 0n || nanograms > 999_999_000_000_000n) throw new Error('Quantity is outside the supported range.');
   return nanograms.toString();
 }
-export function inventoryUnitsAvailable(nanograms) {
+export function inventoryUnitsAvailable(nanograms, inventoryUnit = 'g') {
   const available = BigInt(nanograms);
-  return Object.entries(RETAIL_UNITS)
+  return Object.entries(RETAIL_UNITS).filter(([unit]) => inventoryUnit === 'unit' ? unit === 'unit' : unit !== 'unit')
     .map(([unit, size]) => ({ unit, quantity: Number(available / BigInt(size)) }))
     .filter((item) => item.quantity > 0);
 }

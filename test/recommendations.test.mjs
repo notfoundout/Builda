@@ -54,17 +54,41 @@ test('liquidity reserve shortfall and open obligations are surfaced without allo
   assert.equal(rows.find((item) => item.type === 'debt_review').amountCents, 10000);
 });
 
+test('financial resilience exposes receivables and customer-credit and loyalty liabilities', () => {
+  const state = sampleState();
+  state.summary.businessReceivables = 12500;
+  state.summary.customerCreditLiability = 2500;
+  state.summary.loyaltyRewardPayable = 1000;
+  const rows = businessRecommendations(state, '2026-12-01');
+  assert.equal(rows.find(item => item.type === 'receivables_review').amountCents, 12500);
+  assert.equal(rows.find(item => item.type === 'customer_credit_liability').amountCents, 2500);
+  assert.equal(rows.find(item => item.type === 'loyalty_liability').amountCents, 1000);
+  assert.match(rows.find(item => item.type === 'receivables_review').missingInputs.join(' '), /aging/);
+});
+
+test('unpriced loyalty entitlements remain an explicitly unknown financial exposure', () => {
+  const state = sampleState();
+  state.rewardValue = null;
+  state.loyaltyEntitlements = [{ id: 'entitlement-1', customerId: 'customer-1' }];
+  state.summary.loyaltyRewardPayable = 0;
+  const recommendation = businessRecommendations(state, '2026-12-01')
+    .find(item => item.type === 'unpriced_loyalty_entitlement');
+  assert.ok(recommendation);
+  assert.equal(recommendation.amountCents, null);
+  assert.match(recommendation.rationale, /must remain unknown/);
+  assert.deepEqual(recommendation.missingInputs, ['owner-approved fixed reward value']);
+});
+
 test('replenishment reports stock coverage and withholds quantity until constraints are known', () => {
   const row = replenishmentAssessment(sampleState(), '2026-12-01')[0];
   assert.equal(row.currentStockGrams, 850);
   assert.equal(row.recentSoldGrams, 150);
   assert.equal(row.estimatedDaysOfStock, 340);
-  assert.match(row.recommendation, /PLAN REORDER USING RECORDED SALES AND STOCK/);
+  assert.match(row.recommendation, /DO NOT REORDER: current on-hand stock exceeds the last 60 days/);
+  assert.equal(row.stockAccumulating, true);
   assert.equal(row.automaticAction, false);
-  assert.ok(row.missingInputs.includes('supplier lead time (optional; improves reorder timing)'));
-  assert.ok(!row.missingInputs.some((input) => /minimum order|MOQ/i.test(input)));
-  assert.match(row.reason, /minimum order is one unit for every product/);
-  assert.match(row.reason, /does not block a stock-coverage recommendation/);
+  assert.ok(row.missingInputs.includes('supplier-specific lead time'));
+  assert.match(row.reason,/no universal supplier term is assumed/);
 });
 
 test('no recent demand does not produce a reorder quantity or a fabricated markdown price', () => {
@@ -74,9 +98,25 @@ test('no recent demand does not produce a reorder quantity or a fabricated markd
     row('purchase', { product: 'Dormant', quantity: '100', unit: 'g', amount: '100', account: 'Cash' }, 3, '2026-10-01'),
   ], '2026-12-01');
   const recommendations = businessRecommendations(state, '2026-12-01');
-  assert.equal(recommendations[0].action, 'HOLD; PAUSE REORDERING');
-  assert.equal(recommendations[0].priceScenarios.length, 0);
+  const disposition = recommendations.find((item) => item.type === 'stock_disposition');
+  assert.equal(disposition.action, 'REVIEW DISCONTINUATION OR HOLD; PAUSE REORDERING');
+  assert.equal(disposition.priceScenarios.length, 0);
   assert.equal(replenishmentAssessment(state, '2026-12-01')[0].estimatedDaysOfStock, null);
+});
+
+test('known supplier lead time prevents premature reorder when stock coverage is sufficient', () => {
+  const state = replay([
+    row('account', { name: 'Cash', domain: 'business', amount: '1000' }, 1, '2026-10-01'),
+    row('product', { name: 'Covered Stock' }, 2, '2026-10-01'),
+    row('purchase', { product: 'Covered Stock', quantity: '150', unit: 'g', amount: '150', account: 'Cash', supplier: 'Supplier A' }, 3, '2026-10-01'),
+    row('sale', { product: 'Covered Stock', quantity: '100', unit: 'g', amount: '200', received: '200', method: 'pickup', account: 'Cash' }, 4, '2026-11-20'),
+    row('supplierTerms', { name: 'Supplier A', leadTimeDays: '14', minimumOrderQuantity: '1', minimumOrderUnit: 'unit' }, 5, '2026-11-21'),
+  ], '2026-12-01');
+  const assessment = replenishmentAssessment(state, '2026-12-01')[0];
+  assert.equal(assessment.currentStockGrams, 50);
+  assert.equal(assessment.stockAccumulating, false);
+  assert.equal(assessment.estimatedDaysOfStock, 30);
+  assert.match(assessment.recommendation, /HOLD REORDER/);
 });
 
 test('replenishment includes stockout products with recorded demand', () => {
@@ -91,7 +131,7 @@ test('replenishment includes stockout products with recorded demand', () => {
   assert.equal(assessment.currentStockGrams, 0);
   assert.equal(assessment.recentSoldGrams, 10);
   assert.equal(assessment.estimatedDaysOfStock, 0);
-  assert.match(assessment.recommendation, /PLAN REORDER/);
+  assert.match(assessment.recommendation, /REVIEW REORDER/);
 });
 
 test('archived products and archived categories are excluded from replenishment', () => {
@@ -106,4 +146,50 @@ test('archived products and archived categories are excluded from replenishment'
     row('categoryArchive', { categoryId: 'vape' }, 8),
   ], '2026-12-17');
   assert.deepEqual(replenishmentAssessment(state, '2026-12-17'), []);
+});
+
+test('supplier-specific lead time and MOQ flow into replenishment assessment',()=>{
+ const state=replay([row('account',{name:'Cash',domain:'business',amount:'1000'},1,'2026-10-01'),row('product',{name:'Termed'},2,'2026-10-01'),row('purchase',{product:'Termed',quantity:'100',unit:'g',amount:'100',account:'Cash',supplier:'Supplier A'},3,'2026-11-01'),row('supplierTerms',{name:'Supplier A',leadTimeDays:'14',minimumOrderQuantity:'2',minimumOrderUnit:'unit'},4,'2026-11-02')],'2026-12-01');
+ const item=replenishmentAssessment(state,'2026-12-01')[0];assert.equal(item.supplier,'Supplier A');assert.equal(item.leadTimeDays,14);assert.equal(item.minimumOrder,'2 unit');
+});
+
+test('remaining lot age and acquisition cost remain visible after a recent sale resets product inactivity', () => {
+  const state = replay([
+    row('account', { name: 'Cash', domain: 'business', amount: '1000' }, 1, '2026-10-01'),
+    row('product', { name: 'Recently Sold Product' }, 2, '2026-10-01'),
+    row('openingStock', { product: 'Recently Sold Product', quantity: '10', unit: 'g', amount: '10' }, 3, '2026-10-01'),
+    row('sale', { product: 'Recently Sold Product', quantity: '1', unit: 'g', amount: '5', received: '5',
+      method: 'pickup', account: 'Cash' }, 4, '2026-12-10'),
+  ], '2026-12-17');
+  const rows = businessRecommendations(state, '2026-12-17');
+  assert.equal(rows.some((item) => item.type === 'stock_disposition'), false);
+  const lots = rows.find((item) => item.type === 'inventory_lot_aging');
+  assert.ok(lots);
+  assert.equal(lots.oldestLotAgeDays, 77);
+  assert.equal(lots.batchCount, 1);
+  assert.equal(lots.batchAging[0].remainingQuantity, 9);
+  assert.equal(lots.batchAging[0].remainingCostCents, 900);
+  assert.equal(lots.remainingCostCents, 900);
+  assert.match(lots.rationale, /weighted-average/);
+});
+
+test('30-day disposition compares all five paths and makes below-cost markdown losses explicit', () => {
+  const state = replay([
+    row('account', { name: 'Cash', domain: 'business', amount: '2000' }, 1, '2026-10-01'),
+    row('product', { name: 'High Cost Stock' }, 2, '2026-10-01'),
+    row('purchase', { product: 'High Cost Stock', quantity: '100', unit: 'g', amount: '1000', account: 'Cash' }, 3, '2026-10-01'),
+    row('sale', { product: 'High Cost Stock', quantity: '10', unit: 'g', amount: '50', received: '50',
+      method: 'pickup', account: 'Cash' }, 4, '2026-11-01'),
+  ], '2026-12-01');
+  const item = businessRecommendations(state, '2026-12-01').find((entry) => entry.type === 'stock_disposition');
+  const paths = Object.fromEntries(item.dispositionComparisons.map((entry) => [entry.disposition, entry]));
+  assert.deepEqual(Object.keys(paths).sort(), ['bundle', 'controlled_markdown', 'discontinue', 'hold', 'liquidate']);
+  assert.equal(paths.hold.status, 'quantified');
+  assert.equal(paths.bundle.status, 'requires_owner_inputs');
+  assert.equal(paths.liquidate.status, 'requires_owner_inputs');
+  assert.equal(paths.discontinue.status, 'owner_review');
+  const belowCost = paths.controlled_markdown.scenarios.find((scenario) => scenario.discountPercent === 10);
+  assert.equal(belowCost.belowWeightedCost, true);
+  assert.ok(belowCost.lossAtCurrentStockCents > 0);
+  assert.equal(item.automaticAction, false);
 });

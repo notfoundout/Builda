@@ -1,6 +1,6 @@
 # Product Catalog, Inventory Units and Pricing
 
-Status: implemented on `feat/product-categories`; review, automated test execution and staging acceptance remain release gates.
+Status: consolidated in `feat/customer-order-inventory-reservations` (PR #14); review, automated test execution and staging acceptance remain release gates.
 
 ## Product model
 
@@ -66,7 +66,7 @@ Legacy products created before categories existed remain visible as **Legacy / u
 
 ## 3. Retail inventory units
 
-The existing accounting engine remains authoritative. No new relational product tables or schema migration are required: category, product metadata and price changes are immutable events in the existing encrypted ledger. The generic PostgreSQL append transaction validates and persists them, and replay reconstructs catalog state after restart or restore. Physical inventory is stored as integer nanograms and money as integer USD cents. New retail quantities are converted to grams before inventory events enter the engine. Quantities retain up to nanogram precision where the selected unit can be represented exactly; unrepresentable fractional nanograms are rejected rather than rounded.
+The existing accounting engine remains authoritative. Category, product metadata, pricing and supplier terms are immutable events in the existing encrypted ledger. Weight inventory uses integer nanograms; countable inventory uses whole counts encoded at the same integer scale as nanounits, with an explicit product inventory dimension preventing cross-use. Money uses integer USD cents. Weight retail quantities are converted to grams before inventory events enter the engine. Count quantities must be whole numbers and are never converted to grams. Unrepresentable fractional nanograms are rejected rather than rounded.
 
 | Unit | Retail weight |
 |---|---:|
@@ -183,4 +183,10 @@ The existing inline-keyboard Telegram interface remains the only user interface.
 
 ## Out of scope
 
-Nested category trees, multiple warehouses, SKU/variant matrices, barcode scanning, supplier marketplaces, automated purchasing, external market-based repricing, promotional scheduling, customer checkout, a web dashboard, a Telegram Mini App, and replacement of the existing accounting engine.
+Nested category trees, multiple warehouses, SKU/variant matrices, barcode scanning, supplier marketplaces, automated purchasing, external market-based repricing, promotional scheduling, a web dashboard, a Telegram Mini App, and replacement of the existing accounting engine.
+
+## Countable inventory, lot traceability and ordering
+
+Use `/productunit Product | unit` before recording stock when a product is counted by item rather than weighed. Use `/productunit Product | g` for weight inventory. The dimension is immutable after the first stock movement or sale. Count quantities must be whole numbers; weight products continue to use g, eighth, quarter, half, oz, qp, hp or p. Count-based products can be priced per `unit` and ordered through the same Telegram cart and reservation workflow. Customer checkout is included in [Customer Order Workflow](CUSTOMER-ORDER-WORKFLOW.md).
+
+Each opening-stock and purchase record creates an auditable lot with received date, supplier, original acquisition cost and remaining quantity/cost. Sales and stock losses deplete lots FIFO for age and provenance. Remaining lot ages and remaining acquisition costs are surfaced independently of product-level sales inactivity. FIFO lot costs are provenance information only; Builda's official inventory carrying value and COGS remain weighted-average ledger calculations.

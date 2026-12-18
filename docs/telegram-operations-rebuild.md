@@ -1,0 +1,16 @@
+# Telegram operations rebuild: acceptance contract
+
+Status: draft work on PR #14. The current double-entry/event ledger is the authority. Telegram workflows call the same transaction and validation services. No Mini App, second ledger, or production migration in this change.
+
+## Gates, in dependency order
+
+1. **Record integrity:** concurrent report snapshots; verified backup manifest and restored idempotency; complete payment and inventory constraints; a persistent order-notification outbox; explicit acceptance of a changed checkout quote. Test historical data, simultaneous operations, replay, and rejected operations leaving no state change.
+2. **Telegram primitives:** one persisted dashboard per private chat; edit in place; reusable amount/quantity keypad, named selectors with search and pagination, resumable drafts, Back/Cancel/Home; persisted confirmation for consequential actions. Hide raw infrastructure errors and keep private references. Arbitrary names and descriptions can use text. Test every visible callback and stale callback behavior.
+3. **Workflow inventory:** cover orders, inventory and catalog, customers and loyalty, postings and corrections, accounts and obligations, reconciliation and monthly close/reopen, reports and recommendations, settings and recovery. Where the ledger cannot model a requirement yet, declare the domain gap rather than inventing a Telegram-only formula.
+4. **Accounting controls:** full settlement only; nonrefundable goods with customer credit instead of refunds; credits and accrued loyalty obligations remain liabilities until applied; no automatic depreciation; one permanent qualifying stamp per settled $100+ order, ten for a fixed reward; no negative stock or repeated ledger effects.
+5. **Capital and independence:** define each reserve and obligation by unique source and horizon before summing, so supplier, customer-credit, loyalty and debt provisions cannot overlap with working-capital or other reserves. If inputs or overlaps cannot be resolved, show unavailable rather than guesses. Distinguish cash from profit, forecasts from history, and $2,400 / $3,000 / $3,500 progress from actual six-month readiness after reconciliation.
+6. **Recovery and release:** authenticated owner preview before confirming restore, independently held backups and out-of-band recovery, explicit handling of legacy v1 files, production-shaped migration rehearsal, live Telegram acceptance and a blank-to-year-end reconciliation walkthrough. No production deployment or merge before authorization and the above gates.
+
+## Current backup boundary
+
+The v2 export covers ledger rows and their replay keys, not independent order, session, application, or outbox tables. It uses the existing encryption key and owner identity; it is not an owner-transfer archive. Preserve historical v1 backups. They cannot prove that all rows were exported, and the ordinary restore must not silently treat them as verified. A separate offline migration/verification procedure and a pre-upgrade v2 export from the intact source ledger are release requirements. Do not delete existing backups, roll this format out, or claim complete disaster recovery merely because fixture tests pass.

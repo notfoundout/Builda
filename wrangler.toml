@@ -4,6 +4,9 @@ compatibility_date = "2026-12-16"
 compatibility_flags = ["nodejs_compat"]
 workers_dev = true
 
+[triggers]
+crons = ["* * * * *"]
+
 # Create a Hyperdrive configuration for your Neon PostgreSQL database, then
 # replace this placeholder with its ID before deploying.
 [[hyperdrive]]

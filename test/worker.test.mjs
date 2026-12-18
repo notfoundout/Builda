@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import worker from '../src/worker.mjs';
+import worker, { createWorkerServices, orderExpiryMinutes, notifyExpiredOrders } from '../src/worker.mjs';
 import { WorkerPostgresStore } from '../src/store/worker-postgres.mjs';
 
 test('Worker exposes a non-sensitive health endpoint', async () => {
@@ -48,11 +48,72 @@ test('Worker rejects unconfigured webhook and malformed updates', async () => {
 });
 
 test('Worker PostgreSQL migration matches the canonical production migration', async () => {
-  let executed;
-  const pool = { connect: async () => ({}), query: async (sql) => { executed = sql; return { rows: [] }; } };
+  const executed = [];
+  const client = {
+    query: async (sql) => { executed.push(sql); return { rows: [] }; },
+    release: () => {},
+  };
+  const pool = { connect: async () => client, query: async (sql) => { executed.push(sql); return { rows: [] }; } };
   const store = new WorkerPostgresStore(pool, '0'.repeat(64));
   await store.migrate();
   const canonical = await readFile(new URL('../migrations/001_initial.sql', import.meta.url), 'utf8');
   const normalize = (sql) => sql.replace(/\s+/g, ' ').trim();
-  assert.equal(normalize(executed), normalize(canonical));
+  assert.ok(executed.some((sql) => normalize(sql) === normalize(canonical)));
+  assert.ok(executed.includes('BEGIN'));
+  assert.ok(executed.includes('SELECT pg_advisory_xact_lock(746271, 1)'));
+  assert.ok(executed.includes('COMMIT'));
+});
+
+
+test('Worker service bootstrap includes customer order storage and expiry configuration', async () => {
+  const executed = [];
+  const client = {
+    query: async (sql) => { executed.push(sql); return { rows: [] }; },
+    release: () => {},
+  };
+  const pool = { connect: async () => client, query: async (sql) => { executed.push(sql); return { rows: [] }; } };
+  const { store, orders } = createWorkerServices(pool, '0'.repeat(64), 45);
+  assert.equal(orders.store, store);
+  assert.equal(orders.expiryMinutes, 45);
+  await store.migrate();
+  await orders.migrate();
+  assert.ok(executed.some(sql => /CREATE TABLE IF NOT EXISTS builda_orders/.test(sql)));
+  assert.ok(executed.some(sql => /CREATE TABLE IF NOT EXISTS builda_inventory_reservations/.test(sql)));
+  assert.throws(() => createWorkerServices(pool, '0'.repeat(64), 4), /Order expiry must be 5–1440 minutes/);
+});
+
+test('Worker order expiry accepts default and valid values, rejects malformed values', () => {
+  assert.equal(orderExpiryMinutes({}), 30);
+  assert.equal(orderExpiryMinutes({ BUILDA_ORDER_EXPIRY_MINUTES: '45' }), 45);
+  for (const value of ['4', '1441', '1.5', '30x', '-5', '']) {
+    if (value === '') continue;
+    assert.throws(() => orderExpiryMinutes({ BUILDA_ORDER_EXPIRY_MINUTES: value }), /BUILDA_ORDER_EXPIRY_MINUTES/);
+  }
+});
+
+test('scheduled Worker expiry drains durable notifications for expired orders', async () => {
+  const calls = [];
+  const orders = {
+    expire: async ownerId => {
+      assert.equal(ownerId, '1001');
+      return [{ id: 'order-1', customer_id: '2001' }, { id: 'order-2', customer_id: '2002' }];
+    },
+    deliverNotifications: async (_api, ownerId) => {
+      calls.push(ownerId);
+      return { claimed: 4, delivered: 4, retryable: 0, failed: 0 };
+    },
+  };
+  const result = await notifyExpiredOrders(orders, {}, '1001');
+  assert.deepEqual(calls, ['1001']);
+  assert.deepEqual(result, { expired: 2, claimed: 4, delivered: 4, retryable: 0, failed: 0 });
+});
+
+test('scheduled Worker drains the outbox even when no new orders expire', async () => {
+  let drained = 0;
+  const result = await notifyExpiredOrders({
+    expire: async () => [],
+    deliverNotifications: async () => { drained++; return { claimed: 0, delivered: 0, retryable: 0, failed: 0 }; },
+  }, {}, '1001');
+  assert.equal(result.expired, 0);
+  assert.equal(drained, 1);
 });

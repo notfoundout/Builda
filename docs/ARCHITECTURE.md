@@ -4,7 +4,7 @@
 
 - Node.js 22+ long-polling Telegram bot.
 - PostgreSQL is the sole durable production ledger.
-- Telegram private chat is the only user interface. There is no website, dashboard, webhook, or Mini App.
+- Telegram private chat is the only user interface. The runtime may use a Telegram webhook on Cloudflare Workers or the legacy long-polling worker; there is no website, dashboard, or Mini App.
 - One active polling process is enforced with a PostgreSQL advisory lock.
 - The bot accepts only the configured Telegram user ID in a private chat.
 
@@ -16,7 +16,15 @@ Each owner has an independent sequence and revision row. A transaction locks tha
 
 Corrections are new immutable `correct` events that point to the original event ID and carry a reason. The original event remains in the ledger. The engine replays the corrected history, so impossible downstream balances reject the correction.
 
-Money remains integer USD cents inside the engine. Weight remains integer nanograms. The Telegram interface accepts decimal USD and grams/ounces and passes original strings to the domain engine for its existing exact rounding rules.
+Money remains integer USD cents inside the engine. Weight inventory uses integer nanograms; countable inventory uses whole item counts encoded at the same integer scale as nanounits, guarded by an explicit product dimension. The Telegram interface accepts decimal USD, weight units and whole `unit` quantities, preserving exact integer arithmetic.
+
+## Durable notification outbox
+
+Order-expiry notifications are inserted into PostgreSQL in the same transaction as order expiry and reservation release. A unique `(owner_id, notification_key)` prevents repeated expiry checks from duplicating outbox records. Workers claim due rows with `FOR UPDATE SKIP LOCKED`, a bounded lease, and retry state persisted in the database. Polling and webhook runtimes share the same implementation. Notification delivery never posts ledger events or changes order/stock state. The owner-only Notifications menu exposes permanent failures and a safe retry action. Telegram does not provide sendMessage idempotency keys, so the external delivery boundary is at-least-once if a process dies after Telegram accepts a send but before acknowledgement is persisted.
+
+## Backup and restore
+
+The Telegram JSON export is ledger-only. Full application recovery uses a PostgreSQL-native custom-format dump encrypted with AES-256-GCM and an authenticated manifest. Backup and restore compare schema versions, ledger revision, inventory and lot state, reservations, orders and immutable line snapshots, carts, idempotency records, notifications, customer credit and loyalty liabilities, and financial summaries. Restore is restricted to a separate empty database of the same PostgreSQL major version. See [Backup and Restore](BACKUP-AND-RESTORE.md).
 
 ## Product catalog, inventory units and pricing
 
@@ -26,7 +34,7 @@ New products require an active category and all required category fields. Legacy
 
 Category creation, rename, field changes, archive and restore; product classification, archive and restore; and product pricing changes are append-only events. Category field changes are replay-validated against every product assigned to that category, preventing schema changes from leaving invalid product attributes. New product creation is also enforced at the PostgreSQL write boundary: it must include a stable product ID and category ID. New opening-stock, purchase and sale writes must include the stable product ID and matching transaction-time classification snapshot; the engine validates that snapshot during replay. Historical uncategorized product events and historical inventory transactions without snapshots remain replayable. Archived categories retain product associations. Archived products retain stock and history; remaining stock may be sold down, but stock cannot be added until the product is restored. Archiving a category blocks new assignments but does not freeze existing active products.
 
-The accounting engine continues to store weight as integer nanograms and money as integer USD cents. Retail units (g, eighth, quarter, half, retail oz=28g, qp, hp and p) are converted to grams before new inventory events enter the engine. This is a retail package convention. Historical events with `unit: "oz"` keep their original conversion and are not migrated.
+The accounting engine continues to store weight as integer nanograms and money as integer USD cents. Retail weight units (g, eighth, quarter, half, retail oz=28g, qp, hp and p) are converted to grams before new inventory events enter the engine. Countable products use a separate `unit` dimension with whole-number quantities; count is never converted to grams. This is a retail package convention. Historical events with `unit: "oz"` keep their original conversion and are not migrated.
 
 Pricing is product-specific and supports configured unit prices, quantity thresholds and percentage discounts. The strongest single applicable discount is used; discounts do not stack. Product detail exposes linked, paginated transaction history. Opening-stock, purchase and sale projections carry product IDs, entered retail units, sequence numbers and transaction-time classification snapshots. Automatic sale quotes store a pricing snapshot and the actual sale amount. During every replay, the engine verifies that the snapshot quantity, unit price, discount and total match the product pricing in effect at that ledger position. Later price changes affect future sales only. Projected revenue is shown separately for each possible package size; those scenarios are alternatives, not additive, because the same stock cannot be sold in multiple package sizes simultaneously.
 
@@ -62,8 +70,18 @@ The fixed reward value is a one-time owner-approved configuration. Both the Tele
 
 ## Known boundaries
 
-- No bank feeds, payment processing, automatic purchasing, settlement, checkout, or customer-facing product recommendations.
+- No bank feeds, external payment processing, automatic supplier purchasing, or customer-facing product recommendations. Customer checkout, order reservations, and owner-controlled fulfillment are recorded through the existing ledger; the owner must record full settlement before fulfillment.
 - No external supplier lead-time or minimum-order feed. Replenishment quantities remain unavailable until those constraints are explicitly recorded.
 - A 30-day stock age triggers a private disposition evaluation, not an alert or automatic markdown.
 - A markdown price is never fabricated. The engine reports historic realized price and weighted cost per gram and calculates a break-even floor when the data supports it.
 - The six-month sustainable income measure still requires six months of owner-recorded close and reconciliation evidence.
+
+## Inventory dimensions and lot traceability
+
+Weight inventory remains stored in integer nanograms. Countable products use a distinct `unit` dimension represented in integer nanounits solely to reuse exact integer arithmetic; count is never converted to grams. Select a product's inventory dimension before the first stock movement; it cannot change after stock or sales exist.
+
+Opening-stock and purchase events create lots with receipt date, supplier, original cost and remaining quantity/cost. Sales and stock losses deplete lot quantities FIFO for age and provenance reporting. Official COGS and carrying value remain weighted-average outputs from the existing deterministic accounting engine; lot-level remaining cost is operational traceability, not a second valuation method.
+
+## Batch accounting boundary
+
+FIFO lot depletion supports inventory age and supplier provenance only. The ledger's weighted-average COGS calculation remains unchanged and authoritative. The two representations must not be added together or treated as separate inventory balances.

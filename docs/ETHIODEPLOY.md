@@ -56,8 +56,8 @@ Acceptance sequence:
 6. Archive and restore products and categories; confirm stock, history and reports remain intact and archived items are excluded from replenishment recommendations.
 7. Test customer creation, fully cash-settled sales, credit issuance, mixed cash/credit sales, over-application rejection and credit adjustments.
 8. Test $99.99/$100.00/$100.01 thresholds, multi-line orders, 10/11/20 stamps, reward approval, issuance, redemption and correction exceptions.
-9. Run `/backup`; restore the backup into a separate empty staging database using the staging key; compare ledger revision and report totals.
-10. Restart the worker and confirm the advisory lock is released/reacquired cleanly. Verify reports, customer profiles, credits, loyalty and reward review.
+9. Run `/backup` and restore it into a separate empty ledger; this command is ledger-only. Separately run the encrypted full PostgreSQL backup/restore procedure in [Backup and Restore](BACKUP-AND-RESTORE.md) and compare operational records and integrity metrics.
+10. Restart the worker and confirm the advisory lock is released/reacquired cleanly. Verify durable notification retries and owner-only failed-notification recovery, reports, customer profiles, credits, loyalty and reward review.
 11. Only then connect the production bot token and production database.
 
 ## Hosting constraints
@@ -67,3 +67,7 @@ EthioDeploy's Background Worker is the correct service type for Telegram long po
 ## Deployment status
 
 This repository contains the application-side configuration and instructions. Creating the EthioDeploy project, granting its GitHub App access, entering production secrets, selecting Background Worker, and running a live staging acceptance test require the account owner to perform the authenticated setup in EthioDeploy. Those actions are not represented as completed by a GitHub code change.
+
+## Deployment status clarification
+
+This is the legacy long-polling deployment path. The current preferred deployment specification is [Cloudflare Workers + Neon PostgreSQL](CLOUDFLARE.md), using Telegram webhooks and the existing PostgreSQL ledger. Never run polling and webhook deployments against the same bot token concurrently. EthioDeploy setup is not required for the Cloudflare deployment path.

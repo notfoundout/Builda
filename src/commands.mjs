@@ -1,6 +1,6 @@
 import { quantityInNanograms, inventoryUnitsAvailable, gramsStringFromNanograms, RETAIL_UNITS, RETAIL_UNIT_LABELS, parseCategoryFields, validateProductAttributes, validatePricing, quotePrice, projectedRevenueByUnit } from '../builda-catalog.mjs';
 import { randomUUID } from 'node:crypto';
-import { dayAt, BuildaError } from '../builda-engine.mjs';
+import { dayAt, BuildaError, simulate } from '../builda-engine.mjs';
 import { businessRecommendations, replenishmentAssessment } from './recommendations.mjs';
 import { rewardReview } from '../builda-loyalty.mjs';
 
@@ -47,79 +47,110 @@ const parseAttributes = (items) => {
   return attributes;
 };
 const unitLabel = (unit) => RETAIL_UNIT_LABELS[unit] ?? unit;
-const retailQuantity = (quantity, unit) => gramsStringFromNanograms(quantityInNanograms(quantity, unit));
+const retailQuantity = (quantity, unit) => unit === 'unit' ? String(quantity) : gramsStringFromNanograms(quantityInNanograms(quantity, unit));
+const ledgerUnit = (unit) => unit === 'unit' ? 'unit' : 'g';
+const inventoryQuantityLabel = (p) => (p.inventoryUnit??'g')==='unit' ? gramsStringFromNanograms(p.weight)+' unit(s)' : gramsStringFromNanograms(p.weight)+' g';
 
 
 const menu = [
-  [{ text: 'Financial summary', callback_data: 'report' }, { text: 'Products & categories', callback_data: 'catalog' }],
+  [{ text: 'Financial summary', callback_data: 'report' }, { text: 'Cash scenarios', callback_data: 'simulate' }],
+  [{ text: 'Products & categories', callback_data: 'catalog' }],
   [{ text: 'Inventory', callback_data: 'stock' }],
-  [{ text: 'Recommendations', callback_data: 'recommend' }, { text: 'Customers', callback_data: 'customers' }],
+  [{ text: 'Recommendations', callback_data: 'recommend' }, { text: 'Decisions', callback_data: 'decisions' }],
+  [{ text: 'Customers', callback_data: 'customers' }],
   [{ text: 'Replenishment', callback_data: 'replenish' }, { text: 'Credits', callback_data: 'creditbalance' }],
-  [{ text: 'Loyalty', callback_data: 'loyalty' }, { text: 'Help', callback_data: 'help' }],
+  [{ text: 'Orders', callback_data: 'orders' }, { text: 'Loyalty', callback_data: 'loyalty' }],
+  [{ text: 'Notifications', callback_data: 'notifications' }],
+  [{ text: 'Help', callback_data: 'help' }],
 ];
 
 export const mainMenu = { inline_keyboard: menu };
-export const commandHelp = `BUILDA — PRIVATE OWNER MENU
+export const commandHelp = `BUILDA
 
-Quick views
-/report — cash, inventory, debt, receivables, payables and equity
-/stock — inventory and current carrying cost
-/recommend — business-owner recommendations
-/replenish — replenishment assessment and missing inputs
-/customers — customer purchase history and repeat activity
-/customer Name — one customer profile
-/creditbalance [customer] — available customer-credit balances and IDs
-/loyalty — stamps, permanent rewards and credit balances
-/rewardreview — evidence-based fixed reward ceiling and missing inputs
-/history — latest ledger entries
-/backup — encrypted ledger backup
-/restore — then upload a Builda JSON backup
+Choose a section below. Use the buttons to open each part of Builda.`;
+ 
+const helpSections = {
+  helpcatalog: {
+    text: `CATALOG & PRICING
 
-Record activity (use | between fields)
-/account Name | business or personal | opening balance
-/categoryadd Category name | Field 1, Field 2 (add ? to make a field optional)
-/catalog — Products & categories menu
-/categories — manage flat, customizable product categories
-/categoryrename Existing category | New name
-/categoryfields Category | Field 1, Field 2 (use ? for optional fields; use none to clear)
-/categoryarchive Category
-/categoryrestore Category
-/product Product name | Category name | Field=Value | Field=Value
-/products — active and archived products
-/productedit Product name | Category name | Field=Value | Field=Value
-/productarchive Product name
-/productrestore Product name
-/price Product | unit | price (or off)
-/discount Product | unit | minimum quantity | percent
-/pricing Product — prices and revenue capacity by selling unit
-/quote Product | quantity | unit — calculate the configured price
-/newcustomer Name | contact (optional) | note (optional)
-/opening Product | quantity | g, eighth, quarter, half, oz, qp, hp or p | total cost
-/purchase Product | quantity | g, eighth, quarter, half, oz, qp, hp or p | total cost | amount paid | business account | supplier
-/sale Product | quantity | unit | amount or auto | cash received or auto | pickup or delivery | business account | customer | credit ID | credit applied | order ID (optional) | close order yes/no
-/orderclose Order-ID — close a multi-line order and award its stamp
-/creditissue Customer | sale or goodwill | amount | reason | source sale ID (sale-related only)
-/creditadjust Credit-ID | amount | reason — cancel unused customer credit with an audit record
-/rewardvalue amount | reason — permanently approve the fixed reward value after /rewardreview
-/rewardissue entitlement ID — issue the earned reward as customer credit
-/loyaltyadjust entitlement ID | reason — acknowledge a correction-related loyalty exception
-/expense Account | category | amount
-/inflow Account | amount
-/settings business reserve | personal reserve | monthly tax | working capital | personal expenses | business expenses
-/void Event-ID | reason
+Manage product categories, products, and their configured prices. Choose an action below.`,
+    buttons: [
+      [{ text: 'Catalog', callback_data: 'catalog' }],
+      [{ text: 'Categories', callback_data: 'categories' }, { text: 'Products', callback_data: 'products' }],
+    ],
+  },
+  helpinventory: {
+    text: `INVENTORY & PURCHASING
 
-All money is USD. Inventory is stored in nanograms; product quantities accept g, eighth, quarter, half, oz (28g retail), qp, hp and p. Quantity supports up to six decimal places. The bot only accepts private messages from the configured owner. Records are immutable; corrections append a void record and preserve the original.
-Example:
-/sale Flower | 3.5 | g | 35.00 | 35.00 | pickup | Business Cash | Sam`;
+Review stock, carrying cost, replenishment needs, and supplier planning. Choose an action below.`,
+    buttons: [
+      [{ text: 'Current inventory', callback_data: 'stock' }],
+      [{ text: 'Replenishment', callback_data: 'replenish' }],
+    ],
+  },
+  helporders: {
+    text: `CUSTOMERS & ORDERS
+
+Review customer activity and manage incoming customer orders. Choose an action below.`,
+    buttons: [
+      [{ text: 'Customers', callback_data: 'customers' }, { text: 'Orders', callback_data: 'orders' }],
+    ],
+  },
+  helpfinance: {
+    text: `FINANCE, CREDIT & LOYALTY
+
+Review business performance, customer credit, loyalty activity, and owner-defined cash stress scenarios. Choose an action below.`,
+    buttons: [
+      [{ text: 'Financial summary', callback_data: 'report' }],
+      [{ text: 'Customer credits', callback_data: 'creditbalance' }, { text: 'Loyalty', callback_data: 'loyalty' }],
+      [{ text: 'Reward review', callback_data: 'rewardreview' }],
+      [{ text: 'Decision history', callback_data: 'decisions' }],
+      [{ text: 'Cash scenarios', callback_data: 'simulate' }],
+    ],
+  },
+  helpsystem: {
+    text: `SYSTEM & RECORDS
+
+Review the ledger or access backup and recovery actions. The encrypted ledger backup does not include operational order and reservation tables; complete recovery requires a full PostgreSQL backup.`,
+    buttons: [
+      [{ text: 'Ledger history', callback_data: 'history' }, { text: 'Notifications', callback_data: 'notifications' }],
+      [{ text: 'Create ledger backup', callback_data: 'backup' }, { text: 'Restore ledger', callback_data: 'restore' }],
+    ],
+  },
+};
+
+const helpHomeKeyboard = { inline_keyboard: [
+  [{ text: 'Financial summary', callback_data: 'report' }, { text: 'Inventory', callback_data: 'stock' }],
+  [{ text: 'Recommendations', callback_data: 'recommend' }, { text: 'Replenishment', callback_data: 'replenish' }],
+  [{ text: 'Decision history', callback_data: 'decisions' }],
+  [{ text: 'Customers', callback_data: 'customers' }, { text: 'Order inbox', callback_data: 'orders' }],
+  [{ text: 'Ledger history', callback_data: 'history' }],
+  [{ text: 'Cash scenarios', callback_data: 'simulate' }],
+  [{ text: 'Catalog & pricing', callback_data: 'helpcatalog' }, { text: 'Inventory help', callback_data: 'helpinventory' }],
+  [{ text: 'Customers & orders help', callback_data: 'helporders' }, { text: 'Finance & loyalty help', callback_data: 'helpfinance' }],
+  [{ text: 'System & records help', callback_data: 'helpsystem' }],
+  [{ text: 'Main menu', callback_data: 'menu' }],
+] };
+const helpSectionKeyboard = (section) => ({ inline_keyboard: [
+  ...helpSections[section].buttons,
+  [{ text: 'Help home', callback_data: 'help' }, { text: 'Main menu', callback_data: 'menu' }],
+  ...Object.keys(helpSections).filter((key) => key !== section).reduce((rows, key, index, keys) => {
+    if (index % 2 === 0) rows.push(keys.slice(index, index + 2).map((item) => ({
+      text: ({ helpcatalog: 'Catalog', helpinventory: 'Inventory', helporders: 'Orders', helpfinance: 'Finance', helpsystem: 'System' })[item],
+      callback_data: item,
+    })));
+    return rows;
+  }, []),
+] });
 
 function parseCommand(text) {
   const match = text.trim().match(/^\/([a-z_]+)(?:\s+([\s\S]*))?$/i);
   return match ? { command: match[1].toLowerCase(), raw: match[2] ?? '' } : null;
 }
 
-export async function executeText(text, { store, ownerId, updateId, today = dayAt(Date.now()) }) {
+export async function executeText(text, { store, ownerId, updateId, orders, today = dayAt(Date.now()) }) {
   const parsed = parseCommand(text);
-  if (!parsed) return { text: 'Use /menu to see the available commands.', keyboard: mainMenu };
+  if (!parsed) return { text: 'Select a button below to continue.', keyboard: mainMenu };
   const { command, raw } = parsed;
   const stateResult = () => store.state(ownerId, today);
   const append = async (event) => {
@@ -136,9 +167,15 @@ export async function executeText(text, { store, ownerId, updateId, today = dayA
   switch (command) {
     case 'start':
     case 'menu':
-      return { text: 'Builda is ready. Select a view or send a command.', keyboard: mainMenu };
+      return { text: 'Builda is ready. Select an option below.', keyboard: mainMenu };
     case 'help':
-      return { text: commandHelp, keyboard: mainMenu };
+      return { text: commandHelp, keyboard: helpHomeKeyboard };
+    case 'helpcatalog':
+    case 'helpinventory':
+    case 'helporders':
+    case 'helpfinance':
+    case 'helpsystem':
+      return { text: helpSections[command].text, keyboard: helpSectionKeyboard(command) };
     case 'account':
       requireFields(3, '/account Name | business or personal | opening balance');
       if (!['business', 'personal'].includes(values[1]) || !amount(values[2])) throw new BuildaError('Enter a valid account domain and USD amount.');
@@ -365,12 +402,12 @@ export async function executeText(text, { store, ownerId, updateId, today = dayA
       const projections = projectedRevenueByUnit(product).map((row) => row.capacity + ' × ' + unitLabel(row.unit) + ': $' + row.revenue).join('\n');
       const fields = Object.entries(product.attributes ?? {}).map(([key, value]) => key + ': ' + safe(value)).join('\n') || 'None';
       const prices = Object.entries(product.pricing?.unitPrices ?? {}).map(([unit, price]) => unit + ': $' + price).join(' · ') || 'Not configured';
-      const equivalents = inventoryUnitsAvailable(product.weight).map((row) => row.quantity + ' ' + unitLabel(row.unit)).join(', ') || 'None';
+      const equivalents = inventoryUnitsAvailable(product.weight, product.inventoryUnit ?? 'g').map((row) => row.quantity + ' ' + unitLabel(row.unit)).join(', ') || 'None';
       return { text: 'PRODUCT: ' + safe(product.name) + '\nStatus: ' + (product.active === false ? 'Archived' : 'Active') +
         '\nCategory: ' + safe(category?.name ?? 'Legacy / uncategorized') + '\nAttributes:\n' + fields +
-        '\nOn hand: ' + grams(product.weight) + '\nPackage equivalents (alternatives): ' + equivalents + '\nInventory cost: ' + dollars(product.cost) +
-        '\nWeighted cost per gram: ' + (product.weight ? dollars(Number((BigInt(product.cost) * 1_000_000_000n + BigInt(product.weight) / 2n) / BigInt(product.weight))) : 'Not established') +
-        '\nSold: ' + grams(product.sold) + '\nSales revenue: ' + dollars(product.revenue) +
+        '\nOn hand: ' + inventoryQuantityLabel(product) + '\nPackage equivalents (alternatives): ' + equivalents + '\nInventory cost: ' + dollars(product.cost) +
+        '\nWeighted cost per ' + ((product.inventoryUnit??'g')==='unit'?'unit':'gram') + ': ' + (product.weight ? dollars(Number((BigInt(product.cost) * 1_000_000_000n + BigInt(product.weight) / 2n) / BigInt(product.weight))) : 'Not established') +
+        '\nSold: ' + gramsStringFromNanograms(product.sold) + ' ' + ((product.inventoryUnit??'g')==='unit'?'unit(s)':'g') + '\nSales revenue: ' + dollars(product.revenue) +
         '\nCOGS: ' + dollars(product.cogs) + '\nPrices: ' + prices +
         '\nProjected sell-through (alternatives):\n' + (projections || 'Not established'),
         keyboard: { inline_keyboard: [
@@ -439,6 +476,18 @@ export async function executeText(text, { store, ownerId, updateId, today = dayA
         '\nConfigured fields: ' + (category?.fields.map((field) => field.name + (field.required ? ' *' : ' (optional)')).join(', ') || 'Choose an active category first.') +
         '\nRequired fields must be supplied as Field=Value; optional fields may be omitted.',
         keyboard: { inline_keyboard: [[{ text: 'Back to product', callback_data: 'productview ' + product.id }]] } };
+    }
+    case 'supplierterms': {
+      requireFields(1,'/supplierterms Supplier | lead days or blank | MOQ quantity or blank | MOQ unit or blank');
+      const leadTimeDays=values[1]??'',minimumOrderQuantity=values[2]??'',minimumOrderUnit=values[3]?.toLowerCase()??'';
+      if(leadTimeDays&&(!Number.isInteger(Number(leadTimeDays))||Number(leadTimeDays)<0||Number(leadTimeDays)>365))throw new BuildaError('Lead time must be 0–365 days.');
+      if(minimumOrderQuantity&&(!qty(minimumOrderQuantity)||!minimumOrderUnit||!Object.hasOwn(RETAIL_UNITS,minimumOrderUnit)))throw new BuildaError('Enter a valid MOQ quantity and unit.');
+      if(!minimumOrderQuantity&&minimumOrderUnit)throw new BuildaError('MOQ unit requires a quantity.');
+      return append({kind:'supplierTerms',date:today,name:catalogLabel(values[0],'Supplier name'),leadTimeDays,minimumOrderQuantity,minimumOrderUnit});
+    }
+    case 'productunit': {
+      requireFields(2,'/productunit Product | g or unit');const inventoryUnit=values[1].toLowerCase();if(!['g','unit'].includes(inventoryUnit))throw new BuildaError('Choose g or unit.');
+      const {state}=await stateResult(),product=findProduct(state,values[0]);if(!product)throw new BuildaError('Product not found.');return append({kind:'productUnit',date:today,product:product.name,inventoryUnit});
     }
     case 'productarchive':
     case 'productrestore':
@@ -524,26 +573,26 @@ export async function executeText(text, { store, ownerId, updateId, today = dayA
       requireFields(1, '/newcustomer Name | contact (optional) | note (optional)');
       return append({ kind: 'customer', date: today, customerId: randomUUID(), name: values[0], contact: values[1] ?? '', note: values[2] ?? '' });
     case 'opening':
-      requireFields(4, '/opening Product | quantity | g, eighth, quarter, half, oz, qp, hp or p | total cost');
-      if (!qty(values[1]) || !Object.hasOwn(RETAIL_UNITS, values[2].toLowerCase()) || !amount(values[3])) throw new BuildaError('Enter a valid quantity, retail unit and USD cost.');
+      requireFields(4, '/opening Product | quantity | g, eighth, quarter, half, oz, qp, hp, p or unit | total cost');
+      if (!qty(values[1]) || !Object.hasOwn(RETAIL_UNITS, values[2].toLowerCase()) || !amount(values[3])) throw new BuildaError('Enter a valid quantity, retail unit or unit count, and USD cost.');
       {
         const { state } = await stateResult();
         const product = findProduct(state, values[0]);
         if (!product) throw new BuildaError('Product not found.');
         return append({ kind: 'openingStock', date: today, product: product.name, productId: product.id,
           productSnapshot: productSnapshotFor(state, product), quantity: retailQuantity(values[1], values[2].toLowerCase()),
-          unit: 'g', enteredQuantity: values[1], enteredUnit: values[2].toLowerCase(), amount: values[3] });
+          unit: ledgerUnit(values[2].toLowerCase()), enteredQuantity: values[1], enteredUnit: values[2].toLowerCase(), amount: values[3] });
       }
     case 'purchase':
-      requireFields(7, '/purchase Product | quantity | g, eighth, quarter, half, oz, qp, hp or p | total cost | amount paid | business account | supplier');
-      if (!qty(values[1]) || !Object.hasOwn(RETAIL_UNITS, values[2].toLowerCase()) || !amount(values[3]) || !amount(values[4])) throw new BuildaError('Enter valid purchase quantity, retail unit, cost and paid amount.');
+      requireFields(7, '/purchase Product | quantity | g, eighth, quarter, half, oz, qp, hp, p or unit | total cost | amount paid | business account | supplier');
+      if (!qty(values[1]) || !Object.hasOwn(RETAIL_UNITS, values[2].toLowerCase()) || !amount(values[3]) || !amount(values[4])) throw new BuildaError('Enter valid purchase quantity, retail unit or unit count, cost and paid amount.');
       {
         const { state } = await stateResult();
         const product = findProduct(state, values[0]);
         if (!product) throw new BuildaError('Product not found.');
         return append({ kind: 'purchase', date: today, product: product.name, productId: product.id,
           productSnapshot: productSnapshotFor(state, product), quantity: retailQuantity(values[1], values[2].toLowerCase()),
-          unit: 'g', enteredQuantity: values[1], enteredUnit: values[2].toLowerCase(), amount: values[3],
+          unit: ledgerUnit(values[2].toLowerCase()), enteredQuantity: values[1], enteredUnit: values[2].toLowerCase(), amount: values[3],
           paid: values[4], account: values[5], supplier: values[6] });
       }
     case 'sale': {
@@ -553,7 +602,8 @@ export async function executeText(text, { store, ownerId, updateId, today = dayA
       const { state } = await stateResult();
       const product = findProduct(state, values[0]);
       if (!product) throw new BuildaError('Product not found.');
-      const productSnapshot = productSnapshotFor(state, product);
+      const productSnapshot = productSnapshotFor(state, product), enteredUnit=values[2].toLowerCase();
+      if((product.inventoryUnit??'g')!==(enteredUnit==='unit'?'unit':'g'))throw new BuildaError((product.inventoryUnit??'g')==='unit'?'This product is tracked by count. Choose unit.':'This product is tracked by weight. Choose a weight unit.');
       let saleAmount = values[3];
       let pricingSnapshot = null;
       if (saleAmount.toLowerCase() === 'auto') {
@@ -582,8 +632,8 @@ export async function executeText(text, { store, ownerId, updateId, today = dayA
       const orderId = values[10] || randomUUID();
       const closeOrder = !values[10] || values[11]?.toLowerCase() === 'yes';
       return append({ kind: 'sale', date: today, product: product.name, productId: product.id, productSnapshot,
-        quantity: retailQuantity(values[1], values[2].toLowerCase()), unit: 'g',
-        enteredQuantity: values[1], enteredUnit: values[2].toLowerCase(), amount: saleAmount, received: receivedAmount,
+        quantity: retailQuantity(values[1], enteredUnit), unit: ledgerUnit(enteredUnit),
+        enteredQuantity: values[1], enteredUnit, amount: saleAmount, received: receivedAmount,
         pricingSnapshot, settled: true, method: values[5], account: values[6],
         customer, customerId, creditId: values[8] ?? '', creditApplied, orderId, closeOrder });
     }
@@ -661,15 +711,28 @@ export async function executeText(text, { store, ownerId, updateId, today = dayA
     case 'report': {
       const { state } = await stateResult();
       const s = state.summary;
+      const periods = state.monthly ?? [];
+      const latestPeriod = periods.at(-1);
+      const recentPeriods = periods.slice(-3);
       return { text: [
         'FINANCIAL SUMMARY',
+        'Latest recorded period: ' + (latestPeriod?.month ?? 'Not established'),
+        'Operating profit (recorded period): ' + (latestPeriod ? dollars(latestPeriod.netProfit) : 'Not established'),
+        'Business cash flow (recorded period): ' + (latestPeriod ? dollars(latestPeriod.businessCashFlow) : 'Not established'),
+        'Profit and cash flow are different measures; this period reflects recorded ledger activity only.',
+        'Recent recorded profitability and cash flow:',
+        ...(recentPeriods.length ? recentPeriods.map(period =>
+          `${period.month}: revenue ${dollars(period.revenue)}; COGS ${dollars(period.cogs)}; gross profit ${dollars(period.grossProfit)}; gross margin ${period.revenue > 0 ? (period.grossProfit / period.revenue * 100).toFixed(1) + '%' : 'not established'}; operating expenses ${dollars(period.expenses)}; net profit ${dollars(period.netProfit)}; business cash flow ${dollars(period.businessCashFlow)}; profit/hour ${period.profitPerHour == null ? 'not established (time data missing)' : dollars(period.profitPerHour)}`
+        ) : ['No monthly ledger periods are established.']),
         `Business cash: ${dollars(s.businessCash)}`,
         `Personal cash: ${dollars(s.personalCash)}`,
         `Inventory at cost: ${dollars(s.inventory)}`,
         `Business receivables: ${dollars(s.businessReceivables)}`,
         `Business payables: ${dollars(s.businessPayables)}`,
         `Customer credit liability: ${dollars(s.customerCreditLiability ?? 0)}`,
-        `Pending loyalty reward payable: ${dollars(s.loyaltyRewardPayable ?? 0)}`,
+        `Approved-value loyalty reward payable: ${dollars(s.loyaltyRewardPayable ?? 0)}`,
+        `Approved loyalty reward value: ${state.rewardValue == null ? 'Not established' : dollars(state.rewardValue)}`,
+        `Earned unpriced loyalty entitlements: ${state.rewardValue == null ? (state.loyaltyEntitlements ?? []).length : 0}`,
         `Business debt: ${dollars(s.businessDebt)}`,
         `Business equity: ${dollars(s.businessEquity)}`,
         `Personal net worth: ${dollars(s.personalWorth)}`,
@@ -698,7 +761,7 @@ export async function executeText(text, { store, ownerId, updateId, today = dayA
         const fields = Object.entries(p.attributes ?? {}).map(([k, v]) => k + ': ' + safe(v)).join(' · ');
         const projections = projectedRevenueByUnit(p).map((r) => r.capacity + ' ' + r.unit + ' = $' + r.revenue).join(', ');
         return safe(p.name) + ' — ' + safe(category?.name ?? 'Legacy / uncategorized') + (fields ? ' — ' + fields : '') +
-          ' — ' + grams(p.weight) + ' — cost ' + dollars(p.cost) + (projections ? ' — revenue options: ' + projections : '');
+          ' — ' + inventoryQuantityLabel(p) + ' — cost ' + dollars(p.cost) + (projections ? ' — revenue options: ' + projections : '');
       }).join('\n') + (totalPages > 1 ? '\nPage ' + page + ' of ' + totalPages : '') :
         'No inventory has been recorded.', keyboard: { inline_keyboard: keyboard } };
     }
@@ -749,6 +812,42 @@ export async function executeText(text, { store, ownerId, updateId, today = dayA
         unacknowledged.length ? 'Correction exceptions requiring owner review: ' + unacknowledged.slice(0, 15).map((e) => e.entitlementId).join(', ') : 'No correction-related loyalty exceptions.',
       ].join('\n'), keyboard: mainMenu };
     }
+    case 'simulate': {
+      if (!raw.trim()) return {
+        text: 'CASH SCENARIO INPUT\nUse: /simulate months | monthly surplus | debt repayment | reinvestment | reserve allocation | personal draw | monthly cash shock | one-time cash shock\nAll money values are USD. The scenario is read-only and does not post transactions.',
+        keyboard: mainMenu,
+      };
+      const values = parse(raw);
+      if (values.length !== 8 || !/^\d+$/.test(values[0]))
+        throw new BuildaError('Syntax: /simulate months | monthly surplus | repayment | reinvestment | reserves | personal income | monthly shock | one-time shock');
+      const { state } = await stateResult();
+      const result = simulate(state, {
+        months: Number(values[0]), monthlySurplus: values[1], repayment: values[2],
+        reinvestment: values[3], reserves: values[4], personalIncome: values[5],
+        monthlyShock: values[6], oneTimeShock: values[7],
+      });
+      return { text: [
+        'CASH RESILIENCE SCENARIOS',
+        'Assumptions are owner-supplied; this is not a forecast.',
+        'Horizon: ' + result.assumptions.months + ' months',
+        'Monthly surplus: ' + dollars(result.assumptions.monthlySurplus),
+        'Debt repayment: ' + dollars(result.assumptions.repayment),
+        'Reinvestment: ' + dollars(result.assumptions.reinvestment),
+        'Reserve allocation: ' + dollars(result.assumptions.reserves),
+        'Personal draw: ' + dollars(result.assumptions.personalIncome),
+        'Monthly cash shock: ' + dollars(result.assumptions.monthlyShock),
+        'One-time cash shock: ' + dollars(result.assumptions.oneTimeShock),
+        ...result.scenarios.map((scenario) => scenario.name + ' ending unallocated cash: ' + dollars(scenario.endingUnallocatedCash)),
+        'Stress ending unallocated cash: ' + dollars(result.stress.endingUnallocatedCash),
+        'First shortfall month: ' + (result.stress.firstShortfallMonth === null ? 'None within the selected horizon' : result.stress.firstShortfallMonth),
+        'Business reserve floor breached: ' + (result.stress.reserveFloorBreached ? 'Yes' : 'No'),
+        'Retain all ending cash: ' + dollars(result.alternatives.retainAllEndingCash),
+        'Selected allocation ending cash: ' + dollars(result.alternatives.selectedEndingCash),
+        'Cash committed: ' + dollars(result.alternatives.cashCommitted),
+        'Personal cash after draw: ' + dollars(result.alternatives.personalCashAfterDraw),
+        result.note,
+      ].join('\n'), keyboard: mainMenu };
+    }
     case 'rewardreview': {
       const { state } = await stateResult();
       const review = rewardReview(state, today);
@@ -782,6 +881,33 @@ export async function executeText(text, { store, ownerId, updateId, today = dayA
         review.note,
       ].join('\n'), keyboard: mainMenu };
     }
+    case 'decisionhelp':
+      return { text: 'RECORD A BUSINESS DECISION\nSend: /decision Title | metric | baseline | target | review date YYYY-MM-DD | tracked measure or blank | reason\nTracked measures: businessCash, debt, receivables, inventory. A decision is an auditable record; it does not execute a financial or inventory action.', keyboard: { inline_keyboard: [[{ text: 'Decision history', callback_data: 'decisions' }, { text: 'Main menu', callback_data: 'menu' }]] } };
+    case 'decision': {
+      requireFields(5, '/decision Title | metric | baseline | target | review date YYYY-MM-DD | tracked measure or blank | reason');
+      const trackedMetric = (values[5] ?? '').trim();
+      if (trackedMetric && !['businessCash', 'debt', 'receivables', 'inventory'].includes(trackedMetric)) throw new BuildaError('Tracked measure must be businessCash, debt, receivables, inventory, or blank.');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(values[4]) || !Number.isFinite(Date.parse(values[4] + 'T00:00:00Z')) || new Date(values[4] + 'T00:00:00Z').toISOString().slice(0,10) !== values[4] || values[4] < today) throw new BuildaError('Review date must be a valid date today or later.');
+      if (values.length < 7 || values.slice(0,5).some(v => !v) || !values[6]) throw new BuildaError('Syntax: /decision Title | metric | baseline | target | review date YYYY-MM-DD | tracked measure or blank | reason');
+      const result = await store.append(ownerId, { kind: 'strategyDecision', date: today, name: catalogLabel(values[0], 'Decision title'), metric: catalogLabel(values[1], 'Metric'), baseline: catalogLabel(values[2], 'Baseline'), target: catalogLabel(values[3], 'Target'), reviewDate: values[4], trackedMetric, note: catalogLabel(values[6], 'Reason') }, { requestKey: String(updateId ?? randomUUID()) });
+      return { text: result.duplicate ? 'That Telegram update was already recorded.' : 'Decision recorded.\nDecision ID: ' + result.id + '\nReview date: ' + values[4], keyboard: { inline_keyboard: [[{ text: 'Decision history', callback_data: 'decisions' }, { text: 'Main menu', callback_data: 'menu' }]] } };
+    }
+    case 'decisions': {
+      const { state } = await stateResult();
+      const rows = (state.decisions ?? []).slice().sort((a,b) => b.date.localeCompare(a.date));
+      return { text: rows.length ? 'DECISION HISTORY\n' + rows.map(d => [d.title, 'ID: ' + d.id, 'Recorded: ' + d.date + ' · Review: ' + d.reviewDate, 'Metric: ' + d.metric + ' · baseline ' + d.baseline + ' · target ' + d.target, d.trackedMetric ? 'Recorded baseline: ' + d.recordedBaseline + ' · current value is shown at outcome entry' : 'No linked financial measure', 'Reason: ' + d.reason, d.outcome ? 'Outcome: ' + d.outcome.result + ' · ' + d.outcome.date + ' · actual: ' + d.outcome.actual + (d.outcome.recordedActual === null ? '' : ' · tracked actual: ' + d.outcome.recordedActual) + ' · ' + d.outcome.note : 'Outcome: pending · record with /outcome ' + d.id + ' | result | actual | review note'].join('\n')).join('\n\n') : 'No decisions recorded. Use /decisionhelp to record a decision.', keyboard: { inline_keyboard: [[{ text: 'Record decision', callback_data: 'decisionhelp' }, { text: 'Main menu', callback_data: 'menu' }]] } };
+    }
+    case 'outcome': {
+      requireFields(4, '/outcome Decision-ID | met, partly met, not met or inconclusive | actual result | review note');
+      const { state } = await stateResult();
+      const decision = (state.decisions ?? []).find(item => item.id === values[0]);
+      if (!decision) throw new BuildaError('Decision ID not found.');
+      if (decision.outcome) throw new BuildaError('This decision already has an outcome. Use an auditable correction rather than overwriting it.');
+      if (today < decision.reviewDate) throw new BuildaError('This decision is not due for review until ' + decision.reviewDate + '.');
+      const result = values[1].toLowerCase();
+      if (!['met', 'partly met', 'not met', 'inconclusive'].includes(result)) throw new BuildaError('Choose met, partly met, not met or inconclusive.');
+      return append({ kind: 'strategyOutcome', date: today, decision: decision.id, result, actual: catalogLabel(values[2], 'Actual result'), note: catalogLabel(values[3], 'Review note') });
+    }
     case 'recommend': {
       const { state } = await stateResult();
       const rows = businessRecommendations(state, today);
@@ -789,9 +915,17 @@ export async function executeText(text, { store, ownerId, updateId, today = dayA
         if (r.type === 'customer_economics') {
           return [r.action, ...r.customers.map((c) => `${safe(c.name)} — ${c.sales} sale(s); revenue ${dollars(c.revenueCents)}; COGS ${dollars(c.cogsCents)}; gross profit ${dollars(c.grossProfitCents)}; outstanding ${dollars(c.outstandingCents)}; repeat interval ${c.averageDaysBetweenPurchases === null ? 'not established' : c.averageDaysBetweenPurchases + ' days'}; contribution ${c.contributionStatus}.`), r.rationale].join('\n');
         }
-        const scenarios = r.priceScenarios?.length ? '\nPrice comparisons: ' + r.priceScenarios.map((p) => `${p.discountPercent}% off — ${dollars(p.pricePerGramCents)}/g; gross margin ${p.grossMargin === null ? 'not established' : (p.grossMargin * 100).toFixed(1) + '%'}; gross contribution on current stock ${dollars(p.grossContributionAtCurrentStockCents)}`).join(' | ') : '';
+        const measure = r.inventoryUnit ?? 'g';
+        const scenarios = !r.dispositionComparisons?.length && r.priceScenarios?.length ? '\nPrice comparisons: ' + r.priceScenarios.map((p) => `${p.discountPercent}% off — ${dollars(p.pricePerGramCents)}/${measure}; gross margin ${p.grossMargin === null ? 'not established' : (p.grossMargin * 100).toFixed(1) + '%'}; gross contribution on current stock ${dollars(p.grossContributionAtCurrentStockCents)}`).join(' | ') : '';
+        const dispositionPaths = r.dispositionComparisons?.length ? '\nDisposition paths: ' + r.dispositionComparisons.map((d) => {
+          if (d.disposition === 'hold') return `hold — ${d.status}; estimated clearance ${d.estimatedDaysToClear === null ? 'unknown' : d.estimatedDaysToClear + ' days'}; gross profit before other variable costs ${d.grossContributionAtCurrentStockCents === null ? 'unknown' : dollars(d.grossContributionAtCurrentStockCents)}`;
+          if (d.disposition === 'controlled_markdown') return 'markdown — ' + d.scenarios.map((p) => `${p.discountPercent}% off: ${dollars(p.pricePerGramCents)}/${measure}, gross profit before other variable costs ${dollars(p.grossContributionAtCurrentStockCents)}${p.belowWeightedCost ? ' BELOW WEIGHTED COST; estimated loss ' + dollars(p.lossAtCurrentStockCents) : ''}`).join('; ');
+          return `${d.disposition} — ${d.status}: ${d.rationale}`;
+        }).join(' | ') : '';
+        const lots = r.batchAging?.length ? '\nRemaining lots (oldest first): ' + r.batchAging.slice(0,5).map(b=>`${b.ageDays} days old — ${b.remainingQuantity} ${measure}; remaining lot cost ${dollars(b.remainingCostCents)}; supplier ${b.supplier ?? 'unknown'}`).join('; ') + (r.batchCount > 5 ? `; +${r.batchCount - 5} more lot(s)` : '') : '';
+        const priceDecision = r.priceDecision ? '\nPrice decision: ' + r.priceDecision : '';
         const missing = r.missingInputs?.length ? '\nMissing inputs: ' + r.missingInputs.join(', ') : '';
-        return [r.action, r.product ? safe(r.product) + ': ' : '', r.rationale, r.priceGuidance ?? '', scenarios, missing].filter(Boolean).join('\n');
+        return [r.action, r.product ? safe(r.product) + ': ' : '', r.rationale, r.priceGuidance ?? '', scenarios, dispositionPaths, lots, priceDecision, missing].filter(Boolean).join('\n');
       });
       const loyalty = rewardReview(state, today);
       if (state.rewardValue !== null)
@@ -803,11 +937,29 @@ export async function executeText(text, { store, ownerId, updateId, today = dayA
     case 'replenish': {
       const { state } = await stateResult();
       const rows = replenishmentAssessment(state, today);
-      return { text: rows.length ? 'REPLENISHMENT ASSESSMENT\n' + rows.map((r) => `${safe(r.product)} — ${r.currentStockGrams} g on hand\n60-day sales: ${r.recentSoldGrams} g total; ${r.recentDailySalesGrams === null ? 'daily pace not established' : r.recentDailySalesGrams + ' g/day'}\nEstimated stock coverage: ${r.estimatedDaysOfStock === null ? 'not established' : r.estimatedDaysOfStock + ' days'}\n${r.recommendation}\nWhy: ${r.reason}\nMissing: ${r.missingInputs.join(', ')}.`).join('\n\n') : 'No inventory records to assess.', keyboard: mainMenu };
+      return { text: rows.length ? 'REPLENISHMENT ASSESSMENT\n' + rows.map((r) => `${safe(r.product)} — ${r.currentStock} ${r.unit} on hand\n60-day sales: ${r.recentSold} ${r.unit} total; ${r.recentDailySales === null ? 'daily pace not established' : r.recentDailySales + ' ' + r.unit + '/day'}\nEstimated stock coverage: ${r.estimatedDaysOfStock === null ? 'not established' : r.estimatedDaysOfStock + ' days'}\nSupplier: ${r.supplier ?? 'not established'}; lead time: ${r.leadTimeDays === null ? 'unknown' : r.leadTimeDays + ' days'}; MOQ: ${r.minimumOrder ?? 'unknown'}\n${r.recommendation}\nWhy: ${r.reason}\nMissing: ${r.missingInputs.join(', ')}.`).join('\n\n') : 'No inventory records to assess.', keyboard: mainMenu };
     }
     case 'history': {
       const { rows } = await stateResult();
       return { text: rows.length ? 'RECENT LEDGER ACTIVITY\n' + rows.slice(-15).reverse().map((r) => `#${r.seq} ${r.id} — ${r.event.date} — ${r.event.kind}`).join('\n') : 'The ledger is empty.', keyboard: mainMenu };
+    }
+    case 'notifications': {
+      if (!orders) return { text: 'Notification delivery status is unavailable in this runtime.', keyboard: mainMenu };
+      const failed = await orders.failedNotifications(ownerId);
+      return {
+        text: failed.length ? 'FAILED NOTIFICATIONS\n' + failed.map((item) =>
+          `Order ${item.order_id ?? 'unknown'} — ${item.recipient_role}; attempts ${item.attempts}/${item.max_attempts}; ${item.failure_code ?? 'unknown failure'}`
+        ).join('\n') : 'No permanently failed notifications.',
+        keyboard: { inline_keyboard: [
+          ...failed.map((item) => [{ text: 'Retry ' + String(item.order_id ?? item.id).slice(0, 8), callback_data: 'notificationretry ' + item.id }]),
+          [{ text: 'Main menu', callback_data: 'menu' }],
+        ] },
+      };
+    }
+    case 'notificationretry': {
+      if (!orders || !raw.trim()) throw new BuildaError('Notification retry is unavailable.');
+      const retried = await orders.retryFailedNotification(ownerId, raw.trim());
+      return { text: retried ? 'Notification returned to the retry queue.' : 'Failed notification not found; it may already have been retried.', keyboard: mainMenu };
     }
     case 'backup':
       return { action: 'backup', keyboard: mainMenu };

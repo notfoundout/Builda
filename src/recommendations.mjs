@@ -17,7 +17,7 @@ function unitEconomics(product) {
   };
 }
 
-function stockDisposition(product, sales, today) {
+function stockDisposition(product, sales, today, batches = []) {
   const anchor = stockRiskDate(product);
   if (!anchor || dateDays(today, anchor) < 30) return null;
   const { stockGrams, costPerGramCents, historicPricePerGramCents } = unitEconomics(product);
@@ -36,11 +36,13 @@ function stockDisposition(product, sales, today) {
         contributionPerGramCents: round(contributionPerGramCents),
         grossMargin: pricePerGramCents > 0 ? round(contributionPerGramCents / pricePerGramCents, 4) : null,
         grossContributionAtCurrentStockCents: Math.round(contributionPerGramCents * stockGrams),
+        belowWeightedCost: contributionPerGramCents < 0,
+        lossAtCurrentStockCents: Math.max(0, Math.round(-contributionPerGramCents * stockGrams)),
       };
     });
   let action, rationale;
   if (dailyVelocity <= 0) {
-    action = 'HOLD; PAUSE REORDERING';
+    action = 'REVIEW DISCONTINUATION OR HOLD; PAUSE REORDERING';
     rationale = 'No sale is recorded in the last 60 days. A markdown would change price without evidence that lower pricing will create demand. Review product condition, presentation, and whether demand was recorded completely.';
   } else if (daysToClear > 60) {
     action = 'COMPARE HOLDING WITH A CONTROLLED MARKDOWN';
@@ -49,17 +51,61 @@ function stockDisposition(product, sales, today) {
     action = 'HOLD; MONITOR SELL-THROUGH';
     rationale = `At the recorded 60-day sales pace, current stock would take approximately ${Math.ceil(daysToClear)} days to clear. The recorded rate alone does not justify sacrificing price.`;
   }
+  const priceUnit = product.inventoryUnit ?? 'g';
   const priceGuidance = priceScenarios.length
-    ? `Historic realized price: ${money(historicPricePerGramCents)}/g. Current weighted cost: ${money(costPerGramCents)}/g. The 0%, 10%, and 20% price scenarios are comparisons only; no demand lift, carrying cost, or markdown optimum can be inferred from current records.`
+    ? `Historic realized price: ${money(historicPricePerGramCents)}/${priceUnit}. Current weighted cost: ${money(costPerGramCents)}/${priceUnit}. The 0%, 10%, and 20% price scenarios are comparisons only; no demand lift, carrying cost, or markdown optimum can be inferred from current records.`
     : 'Insufficient realized price or current cost history to calculate defensible price scenarios.';
   return {
     type: 'stock_disposition', product: product.name, stockGrams: round(stockGrams, 3),
     stockCostCents: product.cost, daysSinceActivity: dateDays(today, anchor),
-    recentSoldGrams: round(recentSoldGrams, 3),
+    recentSoldGrams: round(recentSoldGrams, 3), recentSold: round(recentSoldGrams, 3),
     recentDailySalesGrams: dailyVelocity > 0 ? round(dailyVelocity, 3) : null,
+    recentDailySales: dailyVelocity > 0 ? round(dailyVelocity, 3) : null,
     estimatedDaysToClear: daysToClear === null ? null : Math.ceil(daysToClear),
     action, rationale, priceGuidance, priceScenarios,
-    alternatives: ['Continue at current price', 'Controlled markdown', 'Bundle with another product', 'Liquidate', 'Hold and reassess'],
+    dispositionComparisons: [
+      {
+        disposition: 'hold',
+        status: priceScenarios.length ? 'quantified' : 'insufficient_data',
+        estimatedDaysToClear: daysToClear === null ? null : Math.ceil(daysToClear),
+        grossContributionAtCurrentStockCents: priceScenarios[0]?.grossContributionAtCurrentStockCents ?? null,
+        rationale: 'Retains the current realized price. Clearance timing is a straight-line calculation from recorded 60-day sales, not a forecast.',
+      },
+      {
+        disposition: 'controlled_markdown',
+        status: priceScenarios.length ? 'sensitivity_only' : 'insufficient_data',
+        scenarios: priceScenarios.filter((scenario) => scenario.discountPercent > 0),
+        rationale: '10% and 20% are price sensitivities only. No demand response is assumed. Any scenario below weighted cost exposes the estimated loss explicitly and requires owner approval.',
+      },
+      {
+        disposition: 'bundle',
+        status: 'requires_owner_inputs',
+        rationale: 'Not quantified: Builda has no configured bundle composition, companion-product allocation or bundle selling price for this stock.',
+        missingInputs: ['bundle contents', 'bundle selling price', 'companion-product cost allocation'],
+      },
+      {
+        disposition: 'liquidate',
+        status: 'requires_owner_inputs',
+        rationale: 'Not quantified: no liquidation offer, clearance price or disposal recovery value is recorded.',
+        missingInputs: ['liquidation or clearance price', 'any disposal/recovery cost'],
+      },
+      {
+        disposition: 'discontinue',
+        status: dailyVelocity <= 0 ? 'review_recommended' : 'owner_review',
+        remainingStockCostCents: product.cost,
+        rationale: dailyVelocity <= 0
+          ? 'No sale is recorded in the last 60 days. Pause reordering and review whether to sell down or retire the product.'
+          : 'Review whether the product still belongs in the catalog; remaining stock and its carrying cost stay visible until disposition is recorded.',
+      },
+    ],
+    alternatives: ['Continue at current price', 'Controlled markdown', 'Bundle with another product', 'Liquidate', 'Discontinue', 'Hold and reassess'],
+    breakEvenFloorPriceCents: costPerGramCents === null ? null : Math.ceil(costPerGramCents), priceUnit,
+    priceDecision: historicPricePerGramCents === null || costPerGramCents === null
+      ? 'No defensible markdown price: realized price or current cost is missing.'
+      : historicPricePerGramCents <= costPerGramCents
+        ? 'No discount is recommended: realized price is already at or below weighted cost.'
+        : 'Weighted-cost floor is available, but an optimal markdown cannot be inferred without observed price-response evidence. Owner approval is required.',
+    inventoryUnit: product.inventoryUnit ?? 'g',
     missingInputs: ['price elasticity or observed response to prior discounts', 'carrying/storage cost', 'product condition and remaining shelf life where relevant'],
     confidence: dailyVelocity > 0 ? 'moderate: recorded sales and inventory only' : 'low: no recent sales signal',
     automaticAction: false,
@@ -117,14 +163,72 @@ function financialResilience(state) {
     confidence: 'high: recorded debt balance; repayment priority depends on missing interest rates and due dates',
     missingInputs: ['interest rates', 'payment schedule and due dates'],
   });
+  if (summary.businessReceivables > 0) recommendations.push({
+    type: 'receivables_review', action: 'REVIEW COLLECTION OF RECORDED BUSINESS RECEIVABLES',
+    rationale: `Recorded business receivables total ${money(summary.businessReceivables)}. This is an outstanding claim, not available cash; collection timing cannot be established without due dates and aging.`,
+    amountCents: summary.businessReceivables,
+    confidence: 'high: recorded balance; collection timing unknown',
+    missingInputs: ['receivable due dates', 'receivable aging and collection status'],
+  });
+  if (summary.customerCreditLiability > 0) recommendations.push({
+    type: 'customer_credit_liability', action: 'PRESERVE CASH FOR ISSUED CUSTOMER-CREDIT LIABILITY',
+    rationale: `Issued customer credit remains a recorded liability of ${money(summary.customerCreditLiability)}. Do not treat it as deployable cash.`,
+    amountCents: summary.customerCreditLiability,
+    confidence: 'high: replayed customer-credit liability',
+  });
+  if (summary.loyaltyRewardPayable > 0) recommendations.push({
+    type: 'loyalty_liability', action: 'ACCOUNT FOR PENDING LOYALTY REWARD PAYABLE',
+    rationale: `Earned but unissued loyalty rewards carry a recorded payable of ${money(summary.loyaltyRewardPayable)}. Keep it visible in liquidity and reward-value decisions.`,
+    amountCents: summary.loyaltyRewardPayable,
+    confidence: 'high: replayed loyalty reward payable',
+  });
+  if (state.rewardValue == null && (state.loyaltyEntitlements ?? []).length > 0) recommendations.push({
+    type: 'unpriced_loyalty_entitlement', action: 'DO NOT TREAT UNPRICED LOYALTY ENTITLEMENTS AS A ZERO-VALUE REWARD',
+    rationale: `There are ${state.loyaltyEntitlements.length} earned unissued loyalty entitlements, but no owner-approved fixed reward value exists. The monetary obligation is not established and must remain unknown, not assumed to be zero.`,
+    amountCents: null,
+    confidence: 'high: entitlement count is recorded; monetary value is unknown',
+    missingInputs: ['owner-approved fixed reward value'],
+  });
   return recommendations;
+}
+
+function lotAging(product, batches, today) {
+  const remainingLots = batches
+    .filter((batch) => batch.productId === product.id && BigInt(batch.remainingQuantity ?? batch.quantity) > 0n)
+    .map((batch) => ({
+      date: batch.date,
+      ageDays: dateDays(today, batch.date),
+      supplier: batch.supplier ?? null,
+      remainingQuantity: Number(BigInt(batch.remainingQuantity ?? batch.quantity)) / 1e9,
+      remainingCostCents: Number(batch.remainingCost ?? batch.cost ?? 0),
+      source: batch.source ?? 'openingStock',
+    }))
+    .sort((a, b) => b.ageDays - a.ageDays);
+  if (!remainingLots.length) return null;
+  const remainingCostCents = remainingLots.reduce((sum, lot) => sum + lot.remainingCostCents, 0);
+  const oldest = remainingLots[0];
+  return {
+    type: 'inventory_lot_aging',
+    product: product.name,
+    inventoryUnit: product.inventoryUnit ?? 'g',
+    action: oldest.ageDays >= 30 ? 'REVIEW AGING INVENTORY LOTS' : 'MONITOR INVENTORY LOT AGE',
+    rationale: `Remaining inventory is tracked by receipt lot and displayed oldest first. Lot acquisition cost is FIFO provenance only; official inventory carrying value and COGS remain the ledger's weighted-average calculations.`,
+    batchAging: remainingLots,
+    batchCount: remainingLots.length,
+    oldestLotAgeDays: oldest.ageDays,
+    remainingQuantity: round(remainingLots.reduce((sum, lot) => sum + lot.remainingQuantity, 0), 3),
+    remainingCostCents,
+    confidence: 'high: recorded receipt dates, remaining lot quantities and acquisition costs',
+  };
 }
 
 export function businessRecommendations(state, today = new Date().toISOString().slice(0, 10)) {
   const recommendations = [];
   for (const product of state.products ?? []) {
+    const lots = lotAging(product, state.batches ?? [], today);
+    if (lots) recommendations.push(lots);
     if (product.weight > 0) {
-      const item = stockDisposition(product, state.sales ?? [], today);
+      const item = stockDisposition(product, state.sales ?? [], today, state.batches ?? []);
       if (item) recommendations.push(item);
     }
   }
@@ -146,16 +250,27 @@ export function replenishmentAssessment(state, today = new Date().toISOString().
     const recentSold = recent.reduce((sum, sale) => sum + sale.quantity, 0);
     const stockGrams = grams(product.weight), recentDailyGrams = grams(recentSold) / WINDOW_DAYS;
     const estimatedDaysOfStock = recentDailyGrams > 0 ? Math.ceil(stockGrams / recentDailyGrams) : null;
+    const latestBatch = (state.batches ?? []).filter((batch) => batch.productId === product.id && batch.supplier).sort((a,b)=>b.seq-a.seq)[0];
+    const supplier = latestBatch ? (state.suppliers ?? []).find((item) => item.name === latestBatch.supplier) : null;
+    const minimumOrder = supplier?.minimumOrderQuantity != null ? `${supplier.minimumOrderQuantity} ${supplier.minimumOrderUnit}` : null;
+    const stockAccumulating = recentSold > 0 && product.weight > recentSold;
+    const recommendation = recentDailyGrams <= 0 ? 'DO NOT REORDER: no recent demand is recorded' :
+      stockAccumulating ? 'DO NOT REORDER: current on-hand stock exceeds the last 60 days of recorded sales' :
+      supplier?.leadTimeDays != null && estimatedDaysOfStock > supplier.leadTimeDays
+        ? 'HOLD REORDER: recorded stock coverage exceeds the known supplier lead time'
+        : 'REVIEW REORDER: recorded stock coverage is at or below known demand needs; verify incoming stock, MOQ, lead time, and cash';
     return {
-      product: product.name, currentStockGrams: round(stockGrams, 3),
-      recordedLifetimeSalesGrams: round(grams(lifetimeSold), 3), recentSoldGrams: round(grams(recentSold), 3),
-      recentDailySalesGrams: recentSold > 0 ? round(recentDailyGrams, 3) : null,
+      product: product.name, unit: product.inventoryUnit ?? 'g', currentStock: round(stockGrams, 3), currentStockGrams: (product.inventoryUnit ?? 'g') === 'unit' ? null : round(stockGrams, 3),
+      recordedLifetimeSales: round(grams(lifetimeSold), 3), recordedLifetimeSalesGrams: (product.inventoryUnit ?? 'g') === 'unit' ? null : round(grams(lifetimeSold), 3),
+      recentSold: round(grams(recentSold), 3), recentSoldGrams: (product.inventoryUnit ?? 'g') === 'unit' ? null : round(grams(recentSold), 3),
+      recentDailySales: recentSold > 0 ? round(recentDailyGrams, 3) : null,
+      recentDailySalesGrams: (product.inventoryUnit ?? 'g') === 'unit' ? null : (recentSold > 0 ? round(recentDailyGrams, 3) : null),
       estimatedDaysOfStock,
-      recommendation: recentDailyGrams <= 0 ? 'DO NOT REORDER: no recent demand is recorded' :
-        'PLAN REORDER USING RECORDED SALES AND STOCK; VERIFY DELIVERY TIMING IF POSSIBLE',
-      missingInputs: ['supplier lead time (optional; improves reorder timing)', 'confirmed incoming quantity', 'owner-approved cash allocation'],
-      reason: `The 60-day sales pace is descriptive, not a demand forecast. Supplier minimum order is one unit for every product, so no supplier-specific minimum is needed. Unknown delivery time lowers timing confidence but does not block a stock-coverage recommendation. A purchase quantity remains withheld until incoming stock and available cash are confirmed.`,
-      confidence: recentSold > 0 ? 'moderate: 60 days of recorded sales' : 'low: no recent sales signal',
+      recommendation, stockAccumulating,
+      supplier: supplier?.name ?? latestBatch?.supplier ?? null, leadTimeDays: supplier?.leadTimeDays ?? null, minimumOrder,
+      missingInputs: [...(supplier?.leadTimeDays == null ? ['supplier-specific lead time'] : []), ...(supplier?.minimumOrderQuantity == null ? ['supplier-specific minimum order quantity (MOQ)'] : []), 'confirmed incoming quantity', 'owner-approved cash allocation'],
+      reason: `The 60-day sales pace is descriptive, not a demand forecast. ${stockAccumulating ? 'Current on-hand stock exceeds all recorded sales in the last 60 days, so replenishment is withheld unless the owner records a specific supply or demand reason. ' : ''}${supplier?.leadTimeDays != null ? 'Current stock coverage is compared with the recorded supplier lead time. ' : ''}Supplier lead time and MOQ are applied only when recorded for the latest known supplier. Missing terms remain unknown; no universal supplier term is assumed. A purchase quantity remains withheld until incoming stock and available cash are confirmed.`,
+      confidence: recentSold > 0 ? (supplier?.leadTimeDays != null && supplier?.minimumOrderQuantity != null ? 'moderate: recorded demand and supplier terms' : 'low to moderate: supplier terms incomplete') : 'low: no recent sales signal',
       automaticAction: false,
     };
   });

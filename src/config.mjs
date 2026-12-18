@@ -14,5 +14,7 @@ export function loadConfig(env = process.env) {
   let parsed;
   try { parsed = new URL(databaseUrl); } catch { throw new Error('DATABASE_URL must be a valid PostgreSQL connection URL.'); }
   if (!['postgres:', 'postgresql:'].includes(parsed.protocol)) throw new Error('DATABASE_URL must use the PostgreSQL protocol.');
-  return { ownerId, token, key, databaseUrl };
+  const rawExpiry=env.BUILDA_ORDER_EXPIRY_MINUTES?.trim() || '30';
+  if(!/^\d+$/.test(rawExpiry)||Number(rawExpiry)<5||Number(rawExpiry)>1440) throw new Error('BUILDA_ORDER_EXPIRY_MINUTES must be an integer from 5 to 1440.');
+  return { ownerId, token, key, databaseUrl, orderExpiryMinutes:Number(rawExpiry) };
 }
