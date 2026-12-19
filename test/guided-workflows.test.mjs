@@ -80,7 +80,15 @@ test('first-time catalog setup uses mobile controls and returns to the waiting p
     assert.deepEqual(s.image.keyboard.inline_keyboard.flat().map(b=>b.text),
       ['Record settled sale','Record purchase','Record expense','Transfer cash','Other entries','Home']);
     await s.click('Home');
-    await s.click('Manage');await s.click('Products'); await s.click('Create product');await s.click('Type Product name');
+    await s.click('Manage');await s.click('Products');
+    assert.ok(s.image.keyboard.inline_keyboard.flat().some(b=>b.text==='Create category'));
+    await s.click('Create product');
+    assert.match(s.image.text,/Send product name here/);
+    await s.txt('not|a name');
+    assert.match(s.image.text,/one value/);
+    time='2026-11-18T23:03:00Z';
+    await s.txt('This arrived after the prompt expired');
+    assert.match(s.image.text,/prompt timed out/);
     let cleaned=0;
     s.api.deleteMessage=async(who,mid)=>{
       assert.equal(who,owner);assert.ok(mid>=1000);
@@ -91,15 +99,40 @@ test('first-time catalog setup uses mobile controls and returns to the waiting p
     assert.equal(cleaned,1,'Typed data is durably saved before its Telegram message is deleted');
     delete s.api.deleteMessage;
     assert.match(s.image.text,/No eligible records/);
-    await s.click('Create category');await s.click('Type Category name');await s.txt('Synthetic category');await s.click('Confirm');
-    assert.match(s.image.text,/Continue your previous form/);
-    await s.click('Synthetic category');await s.click('Countable units');
-    await s.click('Type Description');await s.txt('Synthetic description');
+    await s.click('Create category');await s.txt('Synthetic category');
+    assert.equal((await store.state(owner)).state.categories.length,0);
+    const realQuery=pool.query.bind(pool);
+    let interrupted=false;
+    const mock=t.mock.method(pool,'query',(sql,params,...rest)=>{
+      if(!interrupted&&typeof sql==='string'&&sql.startsWith('DELETE FROM builda_owner_forms')&&params?.[1]?.startsWith('guided:category-create~')){
+        interrupted=true;
+        throw Error('Synthetic interruption after the category was committed');
+      }
+      return realQuery(sql,params,...rest);
+    });
+    await s.click('Confirm');
+    assert.equal(interrupted,true);
+    assert.equal((await store.state(owner)).state.categories.length,1);
+    assert.match(s.image.text,/Retry the same confirmation/);
+    mock.mock.restore();
+    await s.click('Retry same confirmation');
+    assert.equal((await store.state(owner)).state.categories.length,1);
+    assert.match(s.image.text,/Synthetic category saved and selected/);
+    await s.click('By item');
+    await s.txt('Synthetic description');
     assert.equal((await store.state(owner)).state.products.length,0);
     await s.click('Confirm');
     const item=(await store.state(owner)).state.products.find(x=>x.name==='Synthetic item');
     assert.equal(item.inventoryUnit,'unit');assert.equal(item.published,false);
     assert.equal(item.description,'Synthetic description');
+    assert.match(s.image.text,/not listed in the shop/);
+    await s.click('Set price');
+    assert.match(s.image.text,/Selling unit/);
+    assert.equal((await store.state(owner)).state.products[0].pricing.unitPrices.unit,undefined);
+    await s.click('Home');await s.click('Manage');await s.click('Products');await s.click('Create category');
+    await s.txt('Another synthetic category');await s.click('Confirm');
+    assert.match(s.image.text,/Category saved: Another synthetic category/);
+    assert.equal((await store.state(owner)).state.categories.length,2);
     async function type(label,value){await s.click('Type '+label);await s.txt(value);}
     async function number(value){for(const digit of value)await s.click(digit);await s.click('Use amount');}
     await s.click('Home');await s.click('Manage');await s.click('Inventory');await s.click('Record opening stock');

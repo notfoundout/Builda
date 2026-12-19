@@ -169,11 +169,11 @@ export function createGuidedWorkflows(workflows,{formsFor=persistence,clock=()=>
           if(paging.length)rows.push(paging);
           if(d.search)rows.push([b('Clear search','clear')]);
           if(d.more&&d.options.length>1)rows.push([b(d.search?'Change search':'Search','search'),b(d.sort?'Original order':'Sort A–Z','sort')]);
-          if(prerequisite&&(!d.options.length||d.more))rows.push([b(prerequisite.title,'create')]);
+          if(prerequisite&&(!d.options.length||f.showCreate||d.more))rows.push([b(prerequisite.title,'create')]);
         }else if(f.kind==='text') {
-          text+='\nTap Type, then send only this field.';
+          text+=f.directText?'\nSend '+f.label.toLowerCase()+' here, or tap Enter '+f.label.toLowerCase()+' to retry.':'\nTap Type, then send only this field.';
           if(Object.hasOwn(d.values,f.key)&&d.values[f.key]!==null)text+='\nSaved: '+clean(d.values[f.key]).slice(0,230);
-          rows.push([b('Type '+f.label,'type')]);
+          rows.push([b(f.directText?'Enter '+f.label.toLowerCase():'Type '+f.label,'type')]);
         }else if(f.kind==='date'){
           const month=d.month??today.slice(0,7);
           rows.push([b('Today','today'),b(d.month?'Hide calendar':'Choose date','calendar')]);
@@ -200,13 +200,16 @@ export function createGuidedWorkflows(workflows,{formsFor=persistence,clock=()=>
         if(Object.hasOwn(d.values,f.key))rows.push([b('Keep saved value','keep')]);
       }
       if(step>0||d.parent)rows.push([b('Back','back')]);
-      rows.push([b('Save draft','save'),b(d.more?'Fewer options':'More options','more')]);
+      const catalogCreate=w.id==='category-create'||w.id==='product-create';
+      rows.push([b('Save draft','save'),...(catalogCreate?[b('Cancel draft','cancel')]:[]),b(d.more?'Fewer options':'More options','more')]);
       if(d.more){
-        const extras=[b('Cancel draft','cancel')];
+        const extras=catalogCreate?[]:[b('Cancel draft','cancel')];
         if(!d.parent)extras.push(btn('Start another','gw:n:'+w.id));
-        rows.push(extras);
+        if(extras.length)rows.push(extras);
       }
-      return present(text,rows);
+      const shown=await present(text,rows);
+      if(f?.directText&&f.kind==='text')await focus(record,'text');
+      return shown;
     }
     async function sendReceipt(r,page=0){
       if(!r)return present('No current receipt.',[[btn('Saved drafts','gw:drafts')]]);
@@ -223,10 +226,14 @@ export function createGuidedWorkflows(workflows,{formsFor=persistence,clock=()=>
       if(p>0)nav.push(btn('Previous','gw:r:'+r.token+':'+(p-1)));
       if(p+1<parts.length)nav.push(btn('Next','gw:r:'+r.token+':'+(p+1)));
       const rows=nav.length?[nav]:[];
+      if(idOk.test(r.data.catalogProduct??'')){
+        rows.push([btn('Set price','gw:n:product-price:'+r.data.catalogProduct),
+          btn('Add opening stock','gw:n:opening-stock:'+r.data.catalogProduct)]);
+      }
       if(r.data.section)rows.push([btn(chapters[r.data.section]??'Sections','gw:s:'+r.data.section)]);
       return present((parts.length>1?'Page '+(p+1)+' of '+parts.length+'\n\n':'')+parts[p],rows);
     }
-    async function assign(record,fields,f,value,label){
+    async function assign(record,fields,f,value,label,notice){
       const d=record.data,ctx=context(d);
       const err=await validateField(f,value,ctx,d.values);
       if(err)return screen(record,err);
@@ -235,21 +242,33 @@ export function createGuidedWorkflows(workflows,{formsFor=persistence,clock=()=>
       let step=nextFields.findIndex(x=>x.key===f.key)+1;
       if(step<=0)step=Math.min(d.step,nextFields.length);
       const next=await swap(record,{...d,values,labels,step,digits:'',options:[],optionKey:null,page:0,search:'',month:null,more:false});
-      return screen(next);
+      return screen(next,notice);
     }
     if(typed){
       const active=await db.read(focusKey);
       if(!active)return false;
-      if(clock()>active.data.until||!Number.isSafeInteger(seq)||seq<=active.data.after){
-        if(clock()>active.data.until)await db.update(focusKey,active.token,null);
+      if(!Number.isSafeInteger(seq)||seq<=active.data.after)return false;
+      const d=await db.read(prefix+active.data.id);
+      if(clock()>active.data.until){
+        if(!await db.update(focusKey,active.token,null))return false;
+        const w=d&&index.get(d.data.id);
+        if(w&&d.token===active.data.token&&active.data.kind==='text'){
+          const fields=await resolveFields(w,d.data.values,context(d.data));
+          if(fields[d.data.step]?.directText){
+            await screen(d,'The prompt timed out. Nothing was changed; send the value again.');
+            return true;
+          }
+        }
         return false;
       }
-      const d=await db.read(prefix+active.data.id);
       if(!d||d.token!==active.data.token)return false;
       if(!await db.update(focusKey,active.token,null))return true;
       const fs=await resolveFields(index.get(d.data.id),d.data.values,context(d.data)),f=fs[d.data.step], value=clean(msg.text);
       if(active.data.kind==='search'&&f?.kind==='choice')await screen(await swap(d,{...d.data,search:value.slice(0,80),page:0}));
-      else if(active.data.kind==='text'&&f?.kind==='text')await assign(d,fs,f,value);
+      else if(active.data.kind==='text'&&f?.kind==='text'){
+        if(f.directText&&/[\n\r|]/.test(msg.text))await screen(d,'Send one value on one line, without a pipe.');
+        else await assign(d,fs,f,value);
+      }
       else return false;
       return true;
     }
@@ -274,16 +293,12 @@ export function createGuidedWorkflows(workflows,{formsFor=persistence,clock=()=>
     const [,kind,id,page]=route.split(':');
     if(kind==='s'){await showSection(id);return true;}
     if(kind==='r'&&idOk.test(id)){const r=await db.read(receiptKey);await sendReceipt(r?.token===id?r:null,Number(page)||0);return true;}
-    if(kind==='n'&&index.has(id)){
-      const slot=id+'~'+crypto.randomUUID().slice(0,8);
-      await screen(await recordFor(index.get(id),null,slot));return true;
-    }
     if(kind==='u'&&index.has(slotName(id))){
       const draft=await db.read(prefix+id);
       await screen(draft);return true;
     }
-    if(kind==='o'&&index.has(id)){
-      const w=index.get(id),rec=await recordFor(w);
+    if((kind==='o'||kind==='n')&&index.has(id)){
+      const w=index.get(id),slot=kind==='n'?id+'~'+crypto.randomUUID().slice(0,8):id,rec=await recordFor(w,null,slot);
       if(page&&idOk.test(page)&&Object.keys(rec.data.values).length===0){
         const fs=await resolveFields(w,rec.data.values,context(rec.data)),first=fs[0];
         if(first?.kind==='choice'){
@@ -316,15 +331,26 @@ export function createGuidedWorkflows(workflows,{formsFor=persistence,clock=()=>
       }
       try{
         const posted=d.posting&&await store.findRecordedRequest?.(ownerId,ctx.requestKey);
-        const result=posted?'Already recorded. No duplicate entry was posted.':await w.submit(ctx,d.values);
+        const result=posted?(w.resumePosted?await w.resumePosted(ctx):'Already recorded. No duplicate entry was posted.'):await w.submit(ctx,d.values);
         await db.update(storageFor(d),record.token,null);
         if(d.parent&&index.has(slotName(d.parent))){
           const parent=await db.read(prefix+d.parent);
-          if(parent){await screen(await swap(parent,{...parent.data,optionKey:null,page:0}),'Record saved. Continue your previous form.');return true;}
+          if(parent){
+            const parentCtx=context(parent.data);
+            const parentFields=await resolveFields(index.get(parent.data.id),parent.data.values,parentCtx);
+            const field=parentFields[parent.data.step], created=result?.created;
+            if(created && field?.kind==='choice' && field.create===created.kind){
+              const choice=(await choicesFor(field,parentCtx,parent.data.values)).find(o=>o.value===created.id);
+              if(choice){await assign(parent,parentFields,field,choice.value,choice.label,choice.label+' saved and selected.');return true;}
+            }
+            await screen(await swap(parent,{...parent.data,optionKey:null,page:0}),'Record saved. Continue your previous form.');
+            return true;
+          }
         }
         const receipt=String(result?.text??result??'Saved.').split('\n').filter(x=>!/^\s*(order|customer credit|decision) id:/i.test(x)).join('\n');
         const prior=await db.read(receiptKey);
-        const r=prior?await db.update(receiptKey,prior.token,{text:receipt,section:w.section}):await db.start(receiptKey,{text:receipt,section:w.section});
+        const details={text:receipt,section:w.section,...(idOk.test(result?.catalogProduct??'')?{catalogProduct:result.catalogProduct}:{})};
+        const r=prior?await db.update(receiptKey,prior.token,details):await db.start(receiptKey,details);
         await sendReceipt(r??await db.read(receiptKey));
       }catch(error){
         if(error instanceof BuildaError){
@@ -346,7 +372,10 @@ export function createGuidedWorkflows(workflows,{formsFor=persistence,clock=()=>
     else if(action==='skip'&&f?.optional)await assign(record,fields,f,null,'Skipped');
     else if(action==='keep'&&f&&Object.hasOwn(d.values,f.key))await assign(record,fields,f,d.values[f.key],d.labels[f.key]);
     else if(action==='type'&&f?.kind==='text'||action==='search'&&f?.kind==='choice'){
-      await focus(record,action==='type'?'text':'search');
+      if(!await focus(record,action==='type'?'text':'search')){
+        await screen(await db.read(storageFor(d)),'This prompt changed. Use the current form to try again.');
+        return true;
+      }
       await present(action==='type'?'Type '+f.label.toLowerCase()+' and send it now. This only edits your draft.':'Type a search term and send it now.',[[btn('Back to form','gw:u:'+slotOf(d))]]);
     }else if(action==='create'&&f?.create&&index.has(f.create)){
       // Keep prerequisite drafts independent of a standalone form of the same type.

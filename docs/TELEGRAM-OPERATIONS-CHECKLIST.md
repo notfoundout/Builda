@@ -87,3 +87,12 @@ creates a fresh dashboard rather than editing one that may still exist on
 Telegram's side. This does not delete ledger entries, drafts, receipts, or
 backup files. If Telegram does not confirm delivery, follow the recovery
 instructions instead of repeatedly resending.
+
+### First category and product
+
+From **Home → Manage → Products**, tap **Create category** or **Create
+product**. On a name or description screen, send the value as a regular
+Telegram message; no Reply gesture is needed. If a product needs a new
+category, create it within that form and Builda selects it after you confirm.
+Review and confirm each record before it is saved. New products are not
+published; use the receipt shortcuts to add a price or opening stock.

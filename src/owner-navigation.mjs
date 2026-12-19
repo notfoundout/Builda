@@ -34,9 +34,9 @@ const screens={
     [section('Settings','settings'),['Help','help']],
   ]),
   products:screen('Products',[
-    [['Browse catalog','catalog'],form('Create product','product-create')],
-    [section('Edit a product','product-edit'),section('Categories','categories')],
-    [section('Prices & discounts','product-pricing')],
+    [form('Create product','product-create'),form('Create category','category-create')],
+    [['Browse catalog','catalog'],section('Edit a product','product-edit')],
+    [section('Categories','categories'),section('Prices & discounts','product-pricing')],
   ],'manage'),
   'product-edit':screen('Edit a product',[
     [form('Description','product-description'),form('Category & attributes','product-classify')],

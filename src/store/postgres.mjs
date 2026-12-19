@@ -290,6 +290,14 @@ export class PostgresStore {
     return rows.length>0;
   }
 
+  async recordedRequestEvent(ownerId, requestKey) {
+    const {rows}=await this.pool.query(
+      'SELECT owner_id,seq,id,created,event FROM builda_events WHERE owner_id=$1 AND request_key=$2',
+      [String(ownerId),requestKey],
+    );
+    return rows.length?(await this.decodeRows(rows))[0].event:null;
+  }
+
   async protectedOrderSaleIds(ownerId, candidates, client=this.pool) {
     const ids=[...new Set(candidates.filter(id=>typeof id==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)))];
     if(!ids.length)return new Set();
