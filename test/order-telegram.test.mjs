@@ -317,3 +317,36 @@ test('past-deadline pending details and cancellation previews offer no consequen
     assert(!h.sent[0][2].inline_keyboard.flat().some(x=>/^(oa:|oask:|ocf:|cocancelask:|cocancel:)/.test(x.callback_data)));
   }
 });
+
+test('configured Shop navigates root, category, tier, paged collection, product and exact back page', async () => {
+  const items=Array.from({length:31},(_,i)=>({
+    id:'item-'+i,name:'Part '+i,categoryId:'category',category:'Parts',unit:'unit',price:'2.00',
+  }));
+  const state={categories:[{id:'category',name:'Parts'}],products:items};
+  const organization=[{id:'root',kind:'catalog',name:'Main'},
+    {id:'tier',kind:'tier',parentId:'category',name:'Tier'},
+    {id:'collection',kind:'collection',parentId:'tier',name:'Collection'},
+    ...items.map(x=>({id:x.id,kind:'product',parentId:'collection'}))];
+  const h=harness(items,'cshop');
+  h.orders.catalogLayout=async()=>({items,state,organization});
+  const tap=async(data)=>{
+    h.update.callback_query.data=data;
+    await handleCustomerOrderUpdate(h.update,{api:h.api,orders:h.orders,ownerId:'1001'});
+    return h.sent.at(-1)[2].inline_keyboard.flat();
+  };
+  await tap("cshop");
+  for(const id of ['root','category','tier','collection']){
+    const data=h.sent.at(-1)[2].inline_keyboard.flat().find(x=>x.callback_data==='ch:'+id+':1').callback_data;
+    await tap(data);
+  }
+  const page=await tap('ch:collection:2');
+  const button=page.find(x=>x.callback_data==='ch:item-30:1');
+  assert(button);
+  const product=await tap(button.callback_data);
+  assert(product.some(x=>x.callback_data==='cadd:item-30:unit'));
+  assert(product.some(x=>x.callback_data==='ch:collection:2'));
+  organization[1].visible=false;
+  const stale=await tap('ch:item-30:1');
+  assert(stale.some(x=>x.callback_data==='cshop'));
+  assert(!stale.some(x=>x.callback_data.startsWith('cadd:')));
+});

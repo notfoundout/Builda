@@ -97,12 +97,16 @@ instructions instead of repeatedly resending.
 
 ### First category and product
 
-From **Home → Manage → Products**, tap **Create category** or **Create
-product**. On a name or description screen, send the value as a regular
-Telegram message; no Reply gesture is needed. If a product needs a new
-category, create it within that form and Builda selects it after you confirm.
-Review and confirm each record before it is saved. New products are not
-published; use the receipt shortcuts to add a price or opening stock.
+From **Home → Manage → Products**, tap **Add category** or **Add
+product**. A category needs a name. A product needs a name, category and
+stock measurement, plus any fields the category requires. Descriptions
+can be added later from the product page. Opening Add product from a
+category preselects it. New products are not published automatically.
+
+Tap an existing product or category to archive or restore it directly.
+Review the scope before confirming: archiving hides it from the shop,
+but keeps stock, orders and financial history. Archiving a category also
+hides products in it until the category is restored.
 
 Customers can also use **Recreate the menu after clearing chat** (or `/recover`)
 from their private chat. This replaces only their tracked shop screen; it

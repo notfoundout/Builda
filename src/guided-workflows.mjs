@@ -15,7 +15,7 @@ const home={text:'Home',callback_data:'menu'};
 const btn=(text,data)=>({text:String(text).slice(0,61),callback_data:data});
 const grouped=(rows,n)=>Array.from({length:Math.ceil(rows.length/n)},(_,i)=>rows.slice(i*n,i*n+n));
 const clean=x=>String(x??'').replace(/[\u0000-\u001F\u007F]/g,' ').trim();
-const chapters={setup:'Set up Builda',record:'Record activity',products:'Products',inventory:'Inventory',customers:'Customers',finances:'Finances',insights:'Business insights',settings:'Settings'};
+const chapters={'catalog-org':'Catalog layout',setup:'Set up Builda',record:'Record activity',products:'Products',inventory:'Inventory',customers:'Customers',finances:'Finances',insights:'Business insights',settings:'Settings'};
 const readOnly=new Set(['finance-summary','finance-insights','finance-replenish','finance-reward-review','finance-loyalty','finance-credit-history','product-quote','inventory-summary','customer-summary']);
 const isReadOnly=w=>Boolean(w.readOnly||readOnly.has(w.id));
 const ack=(api,id)=>{Promise.resolve().then(()=>api.answerCallback(id)).catch(()=>{});};
@@ -147,7 +147,7 @@ export function createGuidedWorkflows(workflows,{formsFor=persistence,clock=()=>
       if(d.posting&&!isReadOnly(w))return present(text+'\n\nThe last confirmation may have reached the ledger. Retry the same confirmation to check it without recording twice.',[[b('Retry same confirmation','yes')],[btn('Saved drafts','gw:drafts')]]);
       if(!f){
         text+=isReadOnly(w)?'\n\nReview the selection.':'\n\nReview before confirming.';
-        for(const a of fields)text+='\n'+a.label+': '+clean(d.labels[a.key]??labelFor(a,null,d.values[a.key]));
+        for(const a of fields)if(!a.skipOnAdvance||d.values[a.key]!==null)text+='\n'+a.label+': '+clean(d.labels[a.key]??labelFor(a,null,d.values[a.key]));
         let previewReady=true;
         if(w.preview)try {text+='\n\n'+clean(await w.preview(ctx,d.values)).slice(0,1000);}
         catch(error){
@@ -155,7 +155,7 @@ export function createGuidedWorkflows(workflows,{formsFor=persistence,clock=()=>
           text+='\n\n'+(error instanceof BuildaError?clean(error.message).split(' Use /')[0]:'The preview could not be verified. Edit the draft or come back later.');
         }
         if(text.length>3400)text=text.slice(0,3380)+'\nUse Edit to review individual fields.';
-        const reviewActions=[...(previewReady?[b(isReadOnly(w)?(w.resultLabel??'Show result'):'Confirm',isReadOnly(w)?'show':'yes')]:[]),...(fields.length?[b('Edit','edit')]:[])];
+        const reviewActions=[...(previewReady?[b(isReadOnly(w)?(w.resultLabel??'Show result'):(w.confirmLabel??'Confirm'),isReadOnly(w)?'show':'yes')]:[]),...(fields.length?[b('Edit','edit')]:[])];
         if(reviewActions.length)rows.push(reviewActions);
       }else{
         text+=w.lookup?'\nChoose a customer.':'\n'+(step+1)+' of '+fields.length+' · '+f.label;
@@ -212,7 +212,7 @@ export function createGuidedWorkflows(workflows,{formsFor=persistence,clock=()=>
         if(f?.kind==='choice'&&(d.options?.length??0)>1)rows.push([b(d.more?'Fewer options':'More options','more')]);
         return present(text,[...rows,[btn(chapters[w.section]??'Sections','gw:s:'+w.section)]]);
       }
-      const catalogCreate=w.id==='category-create'||w.id==='product-create';
+      const catalogCreate=w.id==='category-create'||w.id==='product-create'||w.catalogAction;
       rows.push([b('Save draft','save'),...(catalogCreate?[b('Cancel draft','cancel')]:[]),b(d.more?'Fewer options':'More options','more')]);
       if(d.more){
         const extras=catalogCreate?[]:[b('Cancel draft','cancel')];
@@ -258,6 +258,15 @@ export function createGuidedWorkflows(workflows,{formsFor=persistence,clock=()=>
       const nextFields=await resolveFields(index.get(d.id),values,ctx);
       let step=nextFields.findIndex(x=>x.key===f.key)+1;
       if(step<=0)step=Math.min(d.step,nextFields.length);
+      while(step<nextFields.length){
+        const next=nextFields[step];
+        if(next.skipIfSelected&&values[next.key]!=null&&!(await validateField(next,values[next.key],ctx,values))){step++;continue;}
+        if(next.optional&&next.skipOnAdvance){
+          if(!Object.hasOwn(values,next.key)){values[next.key]=null;labels[next.key]='Skipped';}
+          step++;continue;
+        }
+        break;
+      }
       const reset=index.get(d.id).lookup?{}:{digits:'',options:[],optionKey:null,page:0,search:'',month:null,more:false};
       const next=await swap(record,{...d,...reset,values,labels,step});
       if(!next&&notice)throw Error('Parent draft changed during confirmation.');
@@ -319,15 +328,32 @@ export function createGuidedWorkflows(workflows,{formsFor=persistence,clock=()=>
     if((kind==='o'||kind==='n')&&index.has(id)){
       const w=index.get(id);
       if(kind==='n'&&isReadOnly(w)){await showSection(w.section);return true;}
-      const slot=kind==='n'?id+'~'+crypto.randomUUID().slice(0,8):id,rec=await recordFor(w,null,slot);
+      const slot=kind==='n'?id+'~'+crypto.randomUUID().slice(0,8):id;
+      if(kind==='n'&&page&&idOk.test(page)){
+        const start=fresh(w,null,slot),ctx=context(start);
+        const fields=await resolveFields(w,start.values,ctx);
+        const target=w.seedField?fields.find(f=>f.key===w.seedField):fields[0];
+        const selected=target?.kind==='choice'&&(await choicesFor(target,ctx,start.values)).find(o=>o.value===page);
+        if(!selected){await present('That item is no longer available for this action.',[[btn(chapters[w.section]??'Sections','gw:s:'+w.section)]]);return true;}
+        const rec=await recordFor(w,null,slot);
+        if(target===fields[0])await assign(rec,fields,target,selected.value,selected.label);
+        else await screen(await swap(rec,{...rec.data,values:{[target.key]:selected.value},labels:{[target.key]:selected.label}}));
+        return true;
+      }
+      const rec=await recordFor(w,null,slot);
       if(w.lookup||(isReadOnly(w)&&!page)){
         await screen(await swap(rec,fresh(w,null,slot))??await db.read(prefix+slot));return true;
       }
       if(page&&idOk.test(page)&&Object.keys(rec.data.values).length===0){
-        const fs=await resolveFields(w,rec.data.values,context(rec.data)),first=fs[0];
-        if(first?.kind==='choice'){
-          const match=(await choicesFor(first,context(rec.data),rec.data.values)).find(o=>o.value===page);
-          if(match){await assign(rec,fs,first,match.value,match.label);return true;}
+        const ctx=context(rec.data),fs=await resolveFields(w,rec.data.values,ctx);
+        const selected=w.seedField?fs.find(f=>f.key===w.seedField):fs[0];
+        if(selected?.kind==='choice'){
+          const match=(await choicesFor(selected,ctx,rec.data.values)).find(o=>o.value===page);
+          if(match){
+            if(selected===fs[0])await assign(rec,fs,selected,match.value,match.label);
+            else await screen(await swap(rec,{...rec.data,values:{[selected.key]:match.value},labels:{[selected.key]:match.label}}));
+            return true;
+          }
         }
       }
       await screen(rec);return true;

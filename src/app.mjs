@@ -10,6 +10,8 @@ import { handleMonthUpdate, dismissMonthText } from './month-telegram.mjs';
 import { recoverOwnerDashboard, showOwnerDashboard } from './owner-dashboard.mjs';
 import { createGuidedWorkflows, dismissGuidedFocus } from './guided-workflows.mjs';
 import { catalogWorkflows } from './catalog-workflows.mjs';
+import { catalogOrganizationWorkflows } from './catalog-organization-workflows.mjs';
+import { customerCatalogPages } from './catalog-presentation.mjs';
 import { financeWorkflows } from './finance-workflows.mjs';
 import { routineWorkflows } from './routine-workflows.mjs';
 import { operationsWorkflows } from './operations-workflows.mjs';
@@ -17,7 +19,7 @@ import { handleOwnerSupport } from './owner-support.mjs';
 import { dayAt, BuildaError } from '../builda-engine.mjs';
 import { handleCustomerOrderUpdate, handleOwnerOrderUpdate } from './order-telegram.mjs';
 
-const handleGuidedUpdate=createGuidedWorkflows([...catalogWorkflows,...financeWorkflows,...operationsWorkflows,...customerAliasWorkflows,...routineWorkflows,...takeHomeTrackingWorkflows]);
+const handleGuidedUpdate=createGuidedWorkflows([...catalogWorkflows,...catalogOrganizationWorkflows,...financeWorkflows,...operationsWorkflows,...customerAliasWorkflows,...routineWorkflows,...takeHomeTrackingWorkflows]);
 const legacyGuides={
   categoryaddhelp:'category-create',productaddhelp:'product-create',productcategory:'product-create',
   categoryfieldshelp:'category-edit-field',categoryarchiveid:'category-archive',categoryrestoreid:'category-restore',
@@ -150,6 +152,18 @@ async function dispatchUpdate(update, { api, store, orders, ownerId }) {
     }
   }
   const renderWorkflow = (text, keyboard) => renderDashboard(text, keyboard, callback?.message);
+  const catalogPreview=callback&&/^co:preview:(\d{1,6})$/.exec(callback.data??'');
+  if(catalogPreview&&typeof orders?.catalogLayout==='function'){
+    await api.answerCallback(callback.id);
+    const pages=customerCatalogPages(await orders.catalogLayout(ownerId));
+    const page=Math.min(Number(catalogPreview[1]),Math.max(0,pages.length-1));
+    const b=(text,callback_data)=>({text,callback_data});
+    const nav=[...(page>0?[b('Previous','co:preview:'+(page-1))]:[]),...(page+1<pages.length?[b('Next','co:preview:'+(page+1))]:[])];
+    await renderWorkflow('Customer catalog preview'+(pages.length>1?' · '+(page+1)+' of '+pages.length:'')+'\n\n'+(pages[page]||'There are no visible, orderable entries.'),{
+      inline_keyboard:[...(nav.length?[nav]:[]),[b('Back','gw:s:catalog-org'),b('Home','menu')]],
+    });
+    return;
+  }
   if(callback&&isOwnerMoneyRoute(callback.data)){
     await api.answerCallback(callback.id);
     const {state}=await store.state(ownerId,dayAt(Date.now()));

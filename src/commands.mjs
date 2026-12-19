@@ -159,12 +159,12 @@ export async function executeText(text, { store, ownerId, updateId, orders, toda
       return append({ kind: 'account', date: today, name: values[0], domain: values[1], amount: values[2] });
     case 'categoryaddhelp':
       return { text: 'ADD A CATEGORY\nSend: /categoryadd Category name | Field 1, Field 2\nExample: /categoryadd Flower | Brand, Strain\nAdd ? after a field name to make it optional.',
-        keyboard: { inline_keyboard: [[{ text: 'Back to catalog', callback_data: 'catalog' }]] } };
+        keyboard: { inline_keyboard: [[{ text: 'Catalog menu', callback_data: 'gw:s:products' }]] } };
     case 'productaddhelp': {
       const { state } = await stateResult();
       const categories = state.categories.filter((category) => !category.archived).sort((a, b) => a.name.localeCompare(b.name));
       if (!categories.length) return { text: 'CREATE A CATEGORY FIRST\nUse /categoryadd Category | Field 1, Field 2. Add ? after a field to make it optional.',
-        keyboard: { inline_keyboard: [[{ text: 'Add category', callback_data: 'categoryaddhelp' }, { text: 'Back to catalog', callback_data: 'catalog' }]] } };
+        keyboard: { inline_keyboard: [[{ text: 'Add category', callback_data: 'categoryaddhelp' }, { text: 'Catalog menu', callback_data: 'gw:s:products' }]] } };
       const totalPages = Math.max(1, Math.ceil(categories.length / 20));
       const page = values[0] ? Number(values[0]) : 1;
       if (!Number.isSafeInteger(page) || page < 1 || page > totalPages) throw new BuildaError('Category page does not exist.');
@@ -178,7 +178,7 @@ export async function executeText(text, { store, ownerId, updateId, orders, toda
             ...(page > 1 ? [{ text: 'Previous', callback_data: 'productaddhelp ' + (page - 1) }] : []),
             ...(page < totalPages ? [{ text: 'Next', callback_data: 'productaddhelp ' + (page + 1) }] : []),
           ]] : []),
-          [{ text: 'Back to catalog', callback_data: 'catalog' }],
+          [{ text: 'Catalog menu', callback_data: 'gw:s:products' }],
         ] } };
     }
     case 'productcategory': {
@@ -195,7 +195,7 @@ export async function executeText(text, { store, ownerId, updateId, orders, toda
         (required.map((field) => field.name).join(', ') || 'None') +
         '\nOptional fields: ' + (optional.map((field) => field.name).join(', ') || 'None') +
         '\nSend a command in this format:\n' + example,
-        keyboard: { inline_keyboard: [[{ text: 'Back to categories', callback_data: 'categories' }, { text: 'Back to catalog', callback_data: 'catalog' }]] } };
+        keyboard: { inline_keyboard: [[{ text: 'Back to categories', callback_data: 'categories' }, { text: 'Catalog menu', callback_data: 'gw:s:products' }]] } };
     }
     case 'categoryadd': {
       requireFields(1, '/categoryadd Category name | Field 1, Field 2 (add ? after a field name to make it optional)');
@@ -220,14 +220,11 @@ export async function executeText(text, { store, ownerId, updateId, orders, toda
           ...(page > 1 ? [{ text: 'Previous', callback_data: 'categories ' + (page - 1) }] : []),
           ...(page < totalPages ? [{ text: 'Next', callback_data: 'categories ' + (page + 1) }] : []),
         ]] : []),
-        [{ text: 'Add category', callback_data: 'categoryaddhelp' }, { text: 'Back to catalog', callback_data: 'catalog' }],
+        [{ text: 'Add category', callback_data: 'categoryaddhelp' }, { text: 'Catalog menu', callback_data: 'gw:s:products' }],
       ];
-      return { text: rows.length ? 'PRODUCT CATEGORIES\n' + shown.map((c) => {
-        const count = state.products.filter((p) => p.categoryId === c.id).length;
-        return (c.archived ? 'ARCHIVED · ' : '') + safe(c.name) + ' — ' + count + ' product(s)\nFields: ' +
-          (c.fields.length ? c.fields.map((field) => field.name + (field.required ? ' *' : '')).join(', ') : 'None');
-      }).join('\n') + (totalPages > 1 ? '\nPage ' + page + ' of ' + totalPages : '') :
-        'No product categories yet. Create one with /categoryadd Category | Brand, Strain.',
+      return { text: rows.length ? 'PRODUCT CATEGORIES\nChoose a category.' +
+        (totalPages > 1 ? '\nPage ' + page + ' of ' + totalPages : '') :
+        'No categories yet. Tap Add category to get started.',
         keyboard: { inline_keyboard: keyboard } };
     }
     case 'categoryproducts': {
@@ -267,10 +264,10 @@ export async function executeText(text, { store, ownerId, updateId, orders, toda
         (products.length ? '\n' + products.slice(0, 20).map((p) => safe(p.name) + (p.active === false ? ' (archived)' : '')).join('\n') : ''),
         keyboard: { inline_keyboard: [
           ...(products.length ? [[{ text: 'View all ' + products.length + ' products', callback_data: 'categoryproducts ' + category.id }]] : []),
-          ...(!category.archived ? [[{ text: 'Add product to category', callback_data: 'productcategory ' + category.id }]] : []),
+          ...(!category.archived ? [[{ text: 'Add product to category', callback_data: 'gw:n:product-create:' + category.id }]] : []),
           [{ text: 'Edit fields', callback_data: 'categoryfieldshelp ' + category.id }],
           [{ text: category.archived ? 'Restore category' : 'Archive category',
-            callback_data: (category.archived ? 'categoryrestoreid ' : 'categoryarchiveid ') + category.id }],
+            callback_data: (category.archived ? 'gw:n:category-restore:' : 'gw:n:category-archive:') + category.id }],
           [{ text: 'All categories', callback_data: 'categories' }, { text: 'Products', callback_data: 'products' }],
         ] } };
     }
@@ -321,7 +318,7 @@ export async function executeText(text, { store, ownerId, updateId, orders, toda
       const { state } = await stateResult();
       const count = state.categories.filter((c) => !c.archived).length;
       return { text: 'PRODUCT CATALOG\n' + count + ' active categor' + (count === 1 ? 'y' : 'ies') +
-        '.\n\nCreate categories first, then assign every new product to one category. Use /categories and /products to manage the catalog.',
+        '.\n\nAdd an item or tap a list to manage what you already have.',
         keyboard: { inline_keyboard: [
           [{ text: 'Add category', callback_data: 'categoryaddhelp' }, { text: 'Add product', callback_data: 'productaddhelp' }],
           [{ text: 'Categories', callback_data: 'categories' }, { text: 'Products', callback_data: 'products' }],
@@ -359,15 +356,11 @@ export async function executeText(text, { store, ownerId, updateId, orders, toda
           ...(page > 1 ? [{ text: 'Previous', callback_data: 'products ' + (page - 1) }] : []),
           ...(page < totalPages ? [{ text: 'Next', callback_data: 'products ' + (page + 1) }] : []),
         ]] : []),
-        [{ text: 'Add product', callback_data: 'productaddhelp' }, { text: 'Back to catalog', callback_data: 'catalog' }],
+        [{ text: 'Add product', callback_data: 'productaddhelp' }, { text: 'Catalog menu', callback_data: 'gw:s:products' }],
       ];
-      return { text: rows.length ? 'PRODUCTS\n' + shown.map((p) => {
-        const category = state.categories.find((c) => c.id === p.categoryId);
-        const fields = Object.entries(p.attributes ?? {}).map(([k, v]) => k + ': ' + safe(v)).join(' · ');
-        return (p.active === false ? 'ARCHIVED · ' : '') + safe(p.name) + ' — ' + safe(category?.name ?? 'Legacy / uncategorized') +
-          (fields ? ' — ' + fields : '') + ' — ' + grams(p.weight);
-      }).join('\n') + (totalPages > 1 ? '\nPage ' + page + ' of ' + totalPages : '') :
-        'No products yet. Use /product Name | Category | Field=Value.',
+      return { text: rows.length ? 'PRODUCTS\nChoose a product.' +
+        (totalPages > 1 ? '\nPage ' + page + ' of ' + totalPages : '') :
+        'No products yet. Tap Add product to get started.',
         keyboard: { inline_keyboard: keyboard } };
     }
     case 'productview': {
@@ -381,7 +374,7 @@ export async function executeText(text, { store, ownerId, updateId, orders, toda
       const prices = Object.entries(product.pricing?.unitPrices ?? {}).map(([unit, price]) => unit + ': $' + price).join(' · ') || 'Not configured';
       const equivalents = inventoryUnitsAvailable(product.weight, product.inventoryUnit ?? 'g').map((row) => row.quantity + ' ' + unitLabel(row.unit)).join(', ') || 'None';
       return { text: 'PRODUCT: ' + safe(product.name) + '\nStatus: ' + (product.active === false ? 'Archived' : 'Active') +
-        '\nCategory: ' + safe(category?.name ?? 'Legacy / uncategorized') + '\nAttributes:\n' + fields +
+        '\nCategory: ' + safe(category?.name ?? 'Legacy / uncategorized') + (product.description ? '\nDescription: '+safe(product.description).slice(0,180) : '') + '\nAttributes:\n' + fields +
         '\nOn hand: ' + inventoryQuantityLabel(product) + '\nPackage equivalents (alternatives): ' + equivalents + '\nInventory cost: ' + dollars(product.cost) +
         '\nWeighted cost per ' + ((product.inventoryUnit??'g')==='unit'?'unit':'gram') + ': ' + (product.weight ? dollars(Number((BigInt(product.cost) * 1_000_000_000n + BigInt(product.weight) / 2n) / BigInt(product.weight))) : 'Not established') +
         '\nSold: ' + gramsStringFromNanograms(product.sold) + ' ' + ((product.inventoryUnit??'g')==='unit'?'unit(s)':'g') + '\nSales revenue: ' + dollars(product.revenue) +
@@ -390,9 +383,10 @@ export async function executeText(text, { store, ownerId, updateId, orders, toda
         keyboard: { inline_keyboard: [
           [{ text: 'Pricing', callback_data: 'productpricing ' + product.id },
             ...(category ? [{ text: 'Category', callback_data: 'categoryview ' + category.id }] : [])],
-          [{ text: 'History', callback_data: 'producthistory ' + product.id }, { text: 'Edit classification', callback_data: 'productedithelp ' + product.id }],
+          [{ text: 'History', callback_data: 'producthistory ' + product.id }, { text: 'Edit description', callback_data: 'gw:n:product-description:' + product.id }],
+          [{ text: 'Edit classification', callback_data: 'gw:n:product-classify:' + product.id }],
           [{ text: product.active === false ? 'Restore product' : 'Archive product',
-            callback_data: (product.active === false ? 'productrestoreid ' : 'productarchiveid ') + product.id }],
+            callback_data: (product.active === false ? 'gw:n:product-restore:' : 'gw:n:product-archive:') + product.id }],
           [{ text: 'All products', callback_data: 'products' }, { text: 'Inventory', callback_data: 'stock' }],
         ] } };
     }

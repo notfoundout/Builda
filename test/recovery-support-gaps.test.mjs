@@ -61,10 +61,18 @@ test('expired preview cleanup is scoped, releases encrypted payload, and keeps t
 test('PostgreSQL pages tied failed notifications and purges only expired previews', {
   skip: !process.env.TEST_DATABASE_URL,
 },async()=>{
-  const pool=await createPool(process.env.TEST_DATABASE_URL);
-  const store=new PostgresStore(pool,'d'.repeat(64)),orders=new OrderService(store);
+  const admin=await createPool(process.env.TEST_DATABASE_URL);
+  const db='builda_recovery_pager_'+crypto.randomUUID().replaceAll('-','');
   const a='page-owner-'+crypto.randomUUID(),b='page-owner-'+crypto.randomUUID();
+  let pool,created=false;
   try{
+    // Schema migration takes DDL locks; keep this fixture isolated from
+    // concurrent outbox/ledger suites.
+    await admin.query('CREATE DATABASE '+db);
+    created=true;
+    const url=new URL(process.env.TEST_DATABASE_URL);url.pathname='/'+db;
+    pool=await createPool(url.toString());
+    const store=new PostgresStore(pool,'d'.repeat(64)),orders=new OrderService(store);
     await store.migrate();await orders.migrate();
     await pool.query(`INSERT INTO builda_notification_outbox
       (id,owner_id,notification_key,recipient_id,recipient_role,kind,payload,status,created_at)
@@ -87,8 +95,9 @@ test('PostgreSQL pages tied failed notifications and purges only expired preview
     assert.equal(v.rows[0].token,null);assert.equal(v.rows[0].archive,null);
     assert.ok(v.rows[1].token);assert.equal(v.rows[1].archive,'active staged preview');
   }finally{
-    await pool.query('DELETE FROM builda_notification_outbox WHERE owner_id=ANY($1)',[[a,b]]);
-    await pool.query('DELETE FROM builda_restore_previews WHERE owner_id=ANY($1)',[[a,b]]);
-    await pool.end();
+    try{
+      if(pool)await pool.end();
+      if(created)await admin.query('DROP DATABASE '+db);
+    }finally{await admin.end();}
   }
 });

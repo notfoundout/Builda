@@ -190,3 +190,34 @@ Nested category trees, multiple warehouses, SKU/variant matrices, barcode scanni
 Use `/productunit Product | unit` before recording stock when a product is counted by item rather than weighed. Use `/productunit Product | g` for weight inventory. The dimension is immutable after the first stock movement or sale. Count quantities must be whole numbers; weight products continue to use g, eighth, quarter, half, oz, qp, hp or p. Count-based products can be priced per `unit` and ordered through the same Telegram cart and reservation workflow. Customer checkout is included in [Customer Order Workflow](CUSTOMER-ORDER-WORKFLOW.md).
 
 Each opening-stock and purchase record creates an auditable lot with received date, supplier, original acquisition cost and remaining quantity/cost. Sales and stock losses deplete lots FIFO for age and provenance. Remaining lot ages and remaining acquisition costs are surfaced independently of product-level sales inactivity. FIFO lot costs are provenance information only; Builda's official inventory carrying value and COGS remain weighted-average ledger calculations.
+
+## Optional customer-facing organization
+
+Open **Manage → Products → Catalog settings → Catalog layout**. Existing
+categories and products remain the same records. A category can show entries
+directly, under an optional tier, under a brand or collection, or in a mix of
+those arrangements. A collection can sit under either a category or a tier.
+A product has one display parent. Moving it changes its presentation, not its
+inventory category, historical snapshots, order records, price, or stock.
+
+- **Add tier** and **Add brand or collection** create independent groups.
+- **Edit one field** changes a title, description, emoji, descriptor, status,
+  or divider without reentering the other fields. Clearing a custom display
+  name or description restores the base record's wording where one exists.
+- **Reorder items** moves the selected item up or down within its group.
+  Review the named neighbour before confirming; no position numbers needed.
+  Use **Move item** to switch groups instead.
+- Under **Visibility & recovery**, **Hide or show item** changes customer visibility, including descendants of
+  hidden groups. This is separate from publishing the product itself.
+- **Remove empty group** deletes an empty tier or collection from the
+  display and can restore it with the same ID. Move children out before
+  deleting; there is no cascade. Base products and categories use archive
+  and restore, which keep the underlying business records.
+- **Preview customer catalog** uses the same text and page breaks as the
+  customer's **View full catalog**. Empty sections and optional fields are
+  omitted. The preview uses saved data and current stock; it does not publish
+  a draft or place an order. **Cancel draft** discards an unfinished edit.
+
+Configuration is persisted as owner-scoped, encrypted ledger events and is
+included in existing backups. No new database tables or destructive migrations
+are needed. Unconfigured catalogs continue to use the existing Shop navigation.

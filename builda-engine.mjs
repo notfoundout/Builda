@@ -1,3 +1,4 @@
+import { applyCatalogOrganization } from './builda-catalog-organization.mjs';
 import { debtCoverageHorizon, liquidityReview } from './builda-liquidity.mjs';
 import { parseCategoryFields, validateProductAttributes, validatePricing, quantityInNanograms, quotePrice } from './builda-catalog.mjs';
 import { progressHistory, forecast, monthlyOwnerCashCapacity } from './builda-progression.mjs';
@@ -112,7 +113,7 @@ const optional = (e, k) => (e[k] == null || e[k] === '' ? '' : record(e, k));
 const sum = (rows, fn) => rows.reduce((a, r) => add(a, fn(r)), 0);
 const fraction = (c, q, total) => rounded(BigInt(c) * BigInt(q), BigInt(total));
 export const kinds = [
-  'categoryCreate', 'categoryRename', 'categoryFields', 'categoryArchive', 'categoryRestore',
+  'catalogOrganization', 'categoryCreate', 'categoryRename', 'categoryFields', 'categoryArchive', 'categoryRestore',
   'productUpdate', 'productArchive', 'productRestore', 'productPricing', 'productUnit','productPresentation','categoryFieldRemove','categoryFieldRename','supplierTerms',
   'account',
   'inflow',
@@ -181,7 +182,7 @@ const nonfinancial = new Set([
   'time',
   'reconcile',
   'product',
-  'categoryCreate', 'categoryRename', 'categoryFields', 'categoryArchive', 'categoryRestore',
+  'catalogOrganization', 'categoryCreate', 'categoryRename', 'categoryFields', 'categoryArchive', 'categoryRestore',
   'productUpdate', 'productArchive', 'productRestore', 'productPricing', 'productUnit','productPresentation','categoryFieldRemove','categoryFieldRename','supplierTerms',
 ]);
 export const financialMonth = (e) =>
@@ -194,6 +195,7 @@ export function newBooks() {
   const accounts = new Map(),
     products = new Map(),
     categories = new Map(),
+    catalogOrganization = new Map(),
     debts = new Map(),
     receivables = new Map(),
     payables = new Map(),
@@ -232,6 +234,7 @@ export function newBooks() {
     accountCount: 0,
     products,
     categories,
+    catalogOrganization,
     debts,
     receivables,
     payables,
@@ -295,6 +298,7 @@ function productSnapshotAt(event, product, books) {
 
 export function applyRow(books, { event: e, id, seq }, today) {
   check(kinds.includes(e.kind) && validDate(e.date) && e.date <= today, 'Invalid historical activity.');
+  if (e.kind === 'catalogOrganization') return applyCatalogOrganization(books, e, check);
   const {
     accounts,
     products,
@@ -481,7 +485,7 @@ export function applyRow(books, { event: e, id, seq }, today) {
       check(![...books.categories.values()].some((category) => category.name.normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('en-US') === key),
         'A category with this name already exists.');
       const categoryId = e.categoryId || id;
-      check(!books.categories.has(categoryId), 'Category ID is already assigned.');
+      check(!books.categories.has(categoryId) && !books.catalogOrganization.has(categoryId), 'Category ID is already assigned.');
       books.categories.set(categoryId, { id: categoryId, name: n, fields: parseCategoryFields(e.fields ?? []), archived: false });
       break;
     }
@@ -514,7 +518,8 @@ export function applyRow(books, { event: e, id, seq }, today) {
       const n = name(e.name);
       const category = e.categoryId ? entity(books.categories, e.categoryId, 'Category') : null;
       const productId = e.productId || id;
-      check(![...products.values()].some((product) => product.id === productId), 'Product ID is already assigned.');
+      check(![...products.values()].some((product) => product.id === productId) &&
+        !books.catalogOrganization.has(productId), 'Product ID is already assigned.');
       if (category) {
         check(![...products.keys()].some((existing) => customerKey(existing) === customerKey(n)),
           'A product with this normalized name already exists.');
@@ -1293,6 +1298,8 @@ export function replay(rows, today, {asOf=today} = {}) {
       for (const { target, replacement } of edits) {
         check(originals.has(target), 'Correction target does not exist.');
         const targetEvent = originals.get(target).event;
+        check(targetEvent.kind !== 'catalogOrganization' && replacement?.kind !== 'catalogOrganization',
+          'Change catalog organization through its dedicated workflow, not a ledger correction.');
         check(targetEvent.kind !== 'customerAlias' && replacement?.kind !== 'customerAlias',
           'Change a profile grouping through its dedicated workflow, not a ledger correction.');
         check(targetEvent.kind!=='debtPaymentReview'&&replacement?.kind!=='debtPaymentReview',
@@ -1617,6 +1624,7 @@ export function reportBooks(
     accounts: a,
     products: p,
     categories: [...books.categories.values()],
+    catalogOrganization: [...books.catalogOrganization.values()],
     debts: d,
     receivables: r,
     payables: ap,

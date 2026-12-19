@@ -6,6 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readSettlement, sealSettlement } from './settlement-draft.mjs';
 import { replay, dayAt, BuildaError } from '../builda-engine.mjs';
 import { RETAIL_UNITS, quantityInNanograms, quotePrice } from '../builda-catalog.mjs';
+import { catalogVisibleProducts } from './catalog-presentation.mjs';
 
 export function checkoutFingerprint(ownerId, customerId, lines, cartGeneration = 'legacy') {
   const canonical = lines.map(({ productId, unit, quantity, pricing }) => [
@@ -181,12 +182,23 @@ export class OrderService {
     return BigInt(r.rows[0].quantity);
   }
   async catalog(ownerId) {
+    return (await this.catalogLayout(ownerId)).items;
+  }
+  async catalogLayout(ownerId) {
     await this.expire(ownerId);
-    const {state}=await this.store.state(ownerId);
-    const reserved=await this.pool.query("SELECT product_id,COALESCE(SUM(quantity_nanograms),0)::text AS quantity FROM builda_inventory_reservations WHERE owner_id=$1 AND status='active' GROUP BY product_id",[String(ownerId)]);
+    const client=await this.pool.connect();
+    let state,reserved;
+    try{
+      await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      ({state}=await this.store.state(ownerId,dayAt(Date.now()),{client}));
+      reserved=await client.query("SELECT product_id,COALESCE(SUM(quantity_nanograms),0)::text AS quantity FROM builda_inventory_reservations WHERE owner_id=$1 AND status='active' GROUP BY product_id",[String(ownerId)]);
+      await client.query('COMMIT');
+    }catch(error){await client.query('ROLLBACK').catch(()=>{});throw error;}finally{client.release();}
+    const organization=state.catalogOrganization??[];
+    const visible=organization.length?catalogVisibleProducts(state,organization):null;
     const held=new Map(reserved.rows.map(x=>[x.product_id,BigInt(x.quantity)]));
     const factors=RETAIL_UNITS;
-    return state.products.filter(p=>p.active!==false&&p.published!==false).flatMap(p=>{
+    const items=state.products.filter(p=>p.active!==false&&p.published!==false&&(!visible||visible.has(p.id))).flatMap(p=>{
       const category=state.categories.find(x=>x.id===p.categoryId);
       if(!category||category.archived) return [];
       const available=BigInt(p.weight??0)-(held.get(p.id)??0n);
@@ -196,6 +208,7 @@ export class OrderService {
         id:p.id,name:p.name,description:p.description??'',categoryId:category.id,category:category.name,attributes:p.attributes??{},pricing,unit,price,availableNanograms:available.toString(),
       }));
     });
+    return {state,items,organization};
   }
   async cart(ownerId, customerId) {
     const r=await this.pool.query(`SELECT l.product_id,l.quantity::text,l.unit,c.generation
@@ -216,7 +229,7 @@ export class OrderService {
       if(prior.rowCount){await client.query('COMMIT');return this.cart(ownerId,customerId);}
       const p=state.products.find(x=>x.id===productId&&x.active!==false&&x.published!==false);
       const category=p&&state.categories.find(x=>x.id===p.categoryId&&!x.archived);
-      if(!p||!category) throw new BuildaError('That product is no longer available.');
+      if(!p||!category||(state.catalogOrganization?.length&&!catalogVisibleProducts(state,state.catalogOrganization).has(p.id))) throw new BuildaError('That product is no longer available.');
       if((p.inventoryUnit??'g')!==(unit==='unit'?'unit':'g'))throw new BuildaError((p.inventoryUnit??'g')==='unit'?'This product is sold by count. Choose unit.':'This product is sold by weight. Choose a weight unit.');
       if(!Object.hasOwn(p.pricing?.unitPrices??{},unit)||Number(p.pricing.unitPrices[unit])<=0) throw new BuildaError('That selling unit is not currently published.');
       const q=quantityInNanograms(String(quantity),unit), ng=BigInt(q);
@@ -285,10 +298,11 @@ export class OrderService {
       const cart=await client.query('SELECT product_id,quantity::text,unit FROM builda_cart_lines WHERE owner_id=$1 AND customer_id=$2 ORDER BY product_id FOR UPDATE',[owner,customer]);
       if(!cart.rowCount) throw new BuildaError('Your cart is empty.');
       const lines=[];let total=0;
+      const visible=state.catalogOrganization?.length?catalogVisibleProducts(state,state.catalogOrganization):null;
       for(const line of cart.rows){
         const p=state.products.find(x=>x.id===line.product_id&&x.active!==false&&x.published!==false);
         const c=p&&state.categories.find(x=>x.id===p.categoryId&&!x.archived);
-        if(!p||!c) throw new BuildaError('A product in your cart is no longer published.');
+        if(!p||!c||(visible&&!visible.has(p.id))) throw new BuildaError('A product in your cart is no longer published.');
         if((p.inventoryUnit??'g')!==(line.unit==='unit'?'unit':'g'))throw new BuildaError('Product inventory measure mismatch. Remove it and add it again.');
         const ng=BigInt(quantityInNanograms(line.quantity,line.unit));
         const reserved=await this.#reserved(owner,p.id,client);

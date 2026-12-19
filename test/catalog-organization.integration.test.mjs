@@ -1,0 +1,102 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createPool,PostgresStore} from '../src/store/postgres.mjs';
+import {OrderService} from '../src/order-service.mjs';
+import {handleUpdate} from '../src/app.mjs';
+import {replay,dayAt} from '../builda-engine.mjs';
+
+test('catalog hierarchy persists, previews exactly as rendered, and hide gates new orders', {skip:!process.env.TEST_DATABASE_URL}, async()=>{
+  const admin=await createPool(process.env.TEST_DATABASE_URL);
+  const db='builda_catalog_'+crypto.randomUUID().replaceAll('-','');
+  let created=false,recoveryCreated=false,pool,recovery;
+  const owner='712349',buyer='712350';
+  const day=dayAt(Date.now()),category=crypto.randomUUID(),product=crypto.randomUUID(),collection=crypto.randomUUID();
+  try{
+    await admin.query('CREATE DATABASE '+db);created=true;
+    const url=new URL(process.env.TEST_DATABASE_URL);url.pathname='/'+db;pool=await createPool(url.toString());
+    const secret='a'.repeat(64),store=new PostgresStore(pool,secret), orders=new OrderService(store);
+    await store.migrate();await orders.migrate();
+    const add=event=>store.append(owner,{date:day,...event});
+    const up=record=>add({kind:'catalogOrganization',action:'upsert',record});
+    await add({kind:'categoryCreate',categoryId:category,name:'Stationery',fields:[]});
+    await add({kind:'product',productId:product,categoryId:category,name:'Notebook',attributes:{},inventoryUnit:'unit',published:true});
+    await add({kind:'openingStock',product:'Notebook',productId:product,productSnapshot:{productId:product,name:'Notebook',categoryId:category,categoryName:'Stationery',attributes:{}},quantity:'4',unit:'unit',enteredQuantity:'4',enteredUnit:'unit',amount:'12.00'});
+    await add({kind:'productPricing',product:'Notebook',pricing:{unitPrices:{unit:'6.00'},quantityDiscounts:[]}});
+    await up({id:'catalog',kind:'catalog',parentId:null,name:'Paper Goods'});
+    const messages=new Map();
+    const api={async sendMessage(chat,text,k){messages.set(String(chat),{text,k});return {message_id:50};},async editMessage(chat,_id,text,k){messages.set(String(chat),{text,k});},async answerCallback(){}};
+    const ctx={ownerId:owner,api,store,orders};
+    let seq=0;
+    const tap=(data,actor)=>handleUpdate({update_id:++seq,callback_query:{id:String(seq),data,from:{id:actor},message:{message_id:50,chat:{id:actor,type:'private'}}}},ctx);
+    const click=(label)=>{const button=messages.get(owner)?.k?.inline_keyboard.flat().find(x=>x.text===label);assert.ok(button,label);return tap(button.callback_data,owner);};
+    await tap('owner:open',owner);
+    await click('Manage');await click('Products');await click('Catalog settings');await click('Catalog layout');await click('Add tier');
+    await handleUpdate({update_id:++seq,message:{from:{id:owner},chat:{id:owner,type:'private'},message_id:60,text:'Seasonal'}},ctx);
+    await click('Category: Stationery');
+    assert.ok(!(await store.state(owner)).state.catalogOrganization.some(x=>x.kind==='tier'));
+    await click('Confirm');
+    const tier=(await store.state(owner)).state.catalogOrganization.find(x=>x.kind==='tier').id;
+    await up({id:collection,kind:'collection',parentId:tier,name:'Desk Collection'});
+    await up({id:product,kind:'product',parentId:collection,name:'Dot Grid Notebook',descriptor:'A5'});
+    await tap('co:preview:0',buyer);assert.equal(messages.get(buyer),undefined);
+    await tap('co:preview:0',owner);
+    await tap('ct:0',buyer);
+    assert.equal(messages.get(owner).text.split('\n\n')[1],messages.get(buyer).text);
+    assert.match(messages.get(buyer).text,/Desk Collection\n\s+Dot Grid Notebook A5/);
+    assert.equal((await store.state(owner)).state.products[0].categoryId,category);
+    await orders.add(owner,buyer,product,'1','unit','first-cart-item');
+    await up({id:tier,kind:'tier',parentId:category,name:'Seasonal',visible:false});
+    await assert.rejects(orders.add(owner,buyer,product,'1','unit','hidden-add'),/no longer available/);
+    await assert.rejects(orders.submit(owner,buyer,'Fixture buyer','hidden-checkout'),/no longer published/);
+    assert.equal((await orders.catalog(owner)).length,0);
+    const visitOrg=()=>tap('gw:s:catalog-org',owner);
+    const type=(text)=>handleUpdate({update_id:++seq,message:{from:{id:owner},chat:{id:owner,type:'private'},message_id:61,text}},ctx);
+    await visitOrg();await click('Edit one field');await click('Collection: Desk Collection');
+    await click('Title or name');await click('Set value');await type('Office Collection');await click('Confirm');
+    const otherCollection=crypto.randomUUID();
+    await up({id:otherCollection,kind:'collection',parentId:tier,name:'Gift Collection'});
+    const reorder=async()=>{await visitOrg();await click('Reorder items');await click('Collection: Office Collection');
+      await click('Move down · after Collection: Gift Collection');};
+    await reorder();
+    assert.match(messages.get(owner).text,/Office Collection after Collection: Gift Collection/);
+    assert.equal((await store.state(owner)).state.catalogOrganization.find(x=>x.id===collection).position,undefined);
+    await click('Cancel draft');
+    assert.equal((await store.state(owner)).state.catalogOrganization.find(x=>x.id===collection).position,undefined);
+    await reorder();await click('Confirm');
+    const reordered=(await store.state(owner)).state.catalogOrganization;
+    assert.equal(reordered.find(x=>x.id===otherCollection).position,0);
+    assert.equal(reordered.find(x=>x.id===collection).position,1);
+    await visitOrg();await click('Move item');await click('Product: Dot Grid Notebook');await click('Category: Stationery');await click('Confirm');
+    assert.equal((await orders.catalog(owner)).length,1);
+    await visitOrg();await click('Visibility & recovery');await click('Remove empty group');await click('Collection: Office Collection');await click('Confirm');
+    const afterDelete=(await store.state(owner)).state.catalogOrganization.find(x=>x.id===collection);
+    assert.equal(afterDelete.deleted,true);assert.equal(afterDelete.position,1);
+    await visitOrg();await click('Visibility & recovery');await click('Restore removed group');await click('Collection: Office Collection');
+    await click('Category: Stationery');await click('Confirm');
+    const afterRestore=(await store.state(owner)).state.catalogOrganization.find(x=>x.id===collection);
+    assert.equal(afterRestore.deleted,undefined);assert.equal(afterRestore.position,1);assert.equal(afterRestore.parentId,category);
+    const reopened=new PostgresStore(pool,secret);
+    const state=(await reopened.state(owner)).state;
+    assert.equal(state.catalogOrganization.find(x=>x.id===tier).visible,false);
+    assert.equal((await reopened.state('other-fixture-owner')).state.catalogOrganization.length,0);
+    const backup=await store.backup(owner);
+    assert.equal(backup.events.length,(await store.state(owner)).version);
+    assert.deepEqual(replay(await store.events(owner),day).catalogOrganization,state.catalogOrganization);
+    await admin.query('CREATE DATABASE '+db+'_restore');recoveryCreated=true;
+    url.pathname='/'+db+'_restore';recovery=await createPool(url.toString());
+    const recovered=new PostgresStore(recovery,secret);await recovered.migrate();
+    await recovered.restore(owner,backup);
+    assert.deepEqual((await recovered.state(owner)).state.catalogOrganization,state.catalogOrganization);
+    // The shared catalog snapshot must not paint an incomplete ledger as stock.
+    await pool.query('UPDATE builda_ledger_heads SET revision=revision+1 WHERE owner_id=$1',[owner]);
+    await assert.rejects(orders.catalogLayout(owner),/Ledger revision does not match/);
+  }finally{
+    try{
+      if(recovery)await recovery.end();
+      if(pool)await pool.end();
+      if(recoveryCreated)await admin.query('DROP DATABASE '+db+'_restore');
+      if(created)await admin.query('DROP DATABASE '+db);
+    }
+    finally{await admin.end();}
+  }
+});

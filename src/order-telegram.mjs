@@ -1,3 +1,4 @@
+import { catalogTree, customerCatalogPages } from './catalog-presentation.mjs';
 import { recoverOwnerDashboard, showOwnerDashboard } from './owner-dashboard.mjs';
 import { BuildaError } from '../builda-engine.mjs';
 import { checkoutFingerprint } from './order-service.mjs';
@@ -118,16 +119,31 @@ export async function handleCustomerOrderUpdate(update,{api,orders,ownerId}) {
         else await view.sendMessage(chat.id,'Added: '+item.name+' — 1 '+unit+'.',kb([[{text:'View cart',callback_data:'ccart'}],[{text:'Continue shopping',callback_data:'cshop'}]]));
       } else if(data==='cshop'||data.startsWith('cshop:')){
         await api.answerCallback(callback.id);
+        if(await showShopHierarchy(view,chat.id,orders,ownerId,customerId)) return true;
         if(data==='cshop') await showShop(view,chat.id,orders,ownerId);
         else if(data.startsWith('cshop:p:')) await showShop(view,chat.id,orders,ownerId,null,Number(data.split(':')[2]));
         else if(data.startsWith('cshop:c:')) {
           const [, , categoryId, page, categoryPage] = data.split(':');
           await showShop(view,chat.id,orders,ownerId,categoryId,Number(page||1),Number(categoryPage||1));
         } else await showShop(view,chat.id,orders,ownerId,data.slice(6),1);
+      } else if(/^ct:(\d{1,6})$/.test(data)&&typeof orders.catalogLayout==='function'){
+        await api.answerCallback(callback.id);
+        const pages=customerCatalogPages(await orders.catalogLayout(ownerId));
+        const page=Math.min(Number(data.slice(3)),Math.max(0,pages.length-1));
+        const nav=[...(page>0?[{text:'Previous',callback_data:'ct:'+(page-1)}]:[]),
+          ...(page+1<pages.length?[{text:'Next',callback_data:'ct:'+(page+1)}]:[])];
+        await view.sendMessage(chat.id,(pages.length>1?(page+1)+' of '+pages.length+'\n\n':'')+(pages[page]||'No products are available.'),
+          kb([...(nav.length?[nav]:[]),[{text:'Browse products',callback_data:'cshop'}],customerHome]));
+      } else if(data.startsWith('ch:')){
+        const [,id,page]=data.split(':');
+        await api.answerCallback(callback.id);
+        if(!await showShopHierarchy(view,chat.id,orders,ownerId,customerId,id,Number(page??1)))
+          await showShop(view,chat.id,orders,ownerId);
       } else if(data.startsWith('cview:')){
         const [, productId, productPage, categoryPage] = data.split(':');
         await api.answerCallback(callback.id);
-        await showProduct(view,chat.id,orders,ownerId,customerId,productId,Number(productPage||1),Number(categoryPage||1));
+        if(!await showShopHierarchy(view,chat.id,orders,ownerId,customerId,productId))
+          await showProduct(view,chat.id,orders,ownerId,customerId,productId,Number(productPage||1),Number(categoryPage||1));
       } else if(data==='ccart'||/^ccart:[1-9]\d{0,5}$/.test(data)){
         await api.answerCallback(callback.id);
         await showCart(view,chat.id,orders,ownerId,customerId,Number(data.split(':')[1]??1));
@@ -243,17 +259,61 @@ async function showShop(api,chatId,orders,ownerId,categoryId=null,page=1,categor
   rows.push([{text:'Back to categories',callback_data:categoryPage>1?'cshop:p:'+categoryPage:'cshop'}],[{text:'View cart',callback_data:'ccart'}]);
   await api.sendMessage(chatId,'Browse · '+clean(shown[0].category)+(totalPages>1?'\nPage '+currentPage+' of '+totalPages:'')+'\nSelect a product to view its details and selling units.',kb(rows));
 }
-async function showProduct(api,chatId,orders,ownerId,customerId,productId,productPage=1,categoryPage=1){
-  const items=(await orders.catalog(ownerId)).filter(x=>x.id===productId);
+async function showShopHierarchy(api,chatId,orders,ownerId,customerId,id=null,page=1){
+  if(typeof orders.catalogLayout!=='function')return false;
+  const {state,items,organization}=await orders.catalogLayout(ownerId);
+  if(!organization?.length)return false;
+  const tree=catalogTree(state,organization,{publicOnly:true,sellableIds:new Set(items.map(x=>x.id))});
+  const byId=new Map();
+  const index=(nodes,parent=null)=>nodes.forEach((node,i)=>{
+    byId.set(node.id,{node,parent,page:Math.floor(i/SHOP_PAGE_SIZE)+1});
+    index(node.children,node.id);
+  });
+  index(tree);
+  const link=(target,p=1)=>'ch:'+(target??'@')+':'+p;
+  const current=id&&id!=='@'?byId.get(id):null;
+  if(id&&id!=='@'&&!current){
+    await api.sendMessage(chatId,'This section is no longer available.',kb([[{text:'Browse products',callback_data:'cshop'}],customerHome]));
+    return true;
+  }
+  const node=current?.node;
+  const back=current?link(current.parent,current.page):'cshop';
+  if(node?.kind==='product'){
+    await showProduct(api,chatId,orders,ownerId,customerId,id,1,1,{items,back,meta:node});
+    return true;
+  }
+  const children=node?.children??tree;
+  const pages=Math.max(1,Math.ceil(children.length/SHOP_PAGE_SIZE));
+  const currentPage=Number.isSafeInteger(page)?Math.max(1,Math.min(pages,page)):1;
+  const shown=children.slice((currentPage-1)*SHOP_PAGE_SIZE,currentPage*SHOP_PAGE_SIZE);
+  const label=x=>[x.emoji,x.name,x.descriptor,x.status].filter(Boolean).join(' ');
+  const rows=shown.map(x=>[{text:(label(x)||'Open section').slice(0,60),callback_data:link(x.id)}]);
+  const nav=[];
+  if(currentPage>1)nav.push({text:'Previous',callback_data:link(node?.id,currentPage-1)});
+  if(currentPage<pages)nav.push({text:'Next',callback_data:link(node?.id,currentPage+1)});
+  if(nav.length)rows.push(nav);
+  if(current)rows.push([{text:'Back',callback_data:back}]);
+  else if(children.length)rows.push([{text:'View full catalog',callback_data:'ct:0'}]);
+  rows.push([{text:'View cart',callback_data:'ccart'}],customerHome);
+  const text=[node?(label(node)||'Browse products'):'Browse products',node?.description,
+    pages>1?'Page '+currentPage+' of '+pages:'',children.length?'Choose a section or product.':'No products are available.'].filter(Boolean).join('\n');
+  await api.sendMessage(chatId,text,kb(rows));
+  return true;
+}
+
+async function showProduct(api,chatId,orders,ownerId,customerId,productId,productPage=1,categoryPage=1,layout){
+  const items=(layout?.items??await orders.catalog(ownerId)).filter(x=>x.id===productId);
   if(!items.length){await api.sendMessage(chatId,'This product is no longer available.',customerNav());return;}
   const product=items[0];
   const line=(await orders.cart(ownerId,customerId)).find(x=>x.product_id===productId);
   const eligible=items.filter(item=>stockSupports(item,line,true));
   const hint=eligible.length?'Available selling units and prices:':
     'No more can be added to this cart. View the cart to reduce the quantity or remove the item to change units.';
-  const text=clean(product.name)+'\nCategory: '+clean(product.category)+(product.description?'\n'+clean(product.description):'')+'\n\n'+hint;
+  const heading=layout?[layout.meta.emoji,layout.meta.name,layout.meta.descriptor,layout.meta.status].filter(Boolean).join(' '):clean(product.name);
+  const description=layout?.meta.description??product.description;
+  const text=(heading||clean(product.name))+'\nCategory: '+clean(product.category)+(description?'\n'+clean(description):'')+'\n\n'+hint;
   const rows=eligible.map(x=>[{text:'Add 1 '+x.unit+' · $'+x.price,callback_data:'cadd:'+x.id+':'+x.unit}]);
-  await api.sendMessage(chatId,text,kb([...rows,[{text:'Back to products',callback_data:'cshop:c:'+product.categoryId+':'+productPage+':'+categoryPage}],[{text:'View cart',callback_data:'ccart'}]]));
+  await api.sendMessage(chatId,text,kb([...rows,[{text:'Back to products',callback_data:layout?.back??'cshop:c:'+product.categoryId+':'+productPage+':'+categoryPage}],[{text:'View cart',callback_data:'ccart'}]]));
 }
 async function showCart(api,chatId,orders,ownerId,customerId,page=1){
   const cart=await orders.cart(ownerId,customerId);

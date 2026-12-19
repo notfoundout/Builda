@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mainMenu, ownerSectionScreen } from '../src/owner-navigation.mjs';
 import { ownerMoneyPage, isOwnerMoneyRoute } from '../src/owner-money.mjs';
 import { catalogWorkflows } from '../src/catalog-workflows.mjs';
+import { catalogOrganizationWorkflows } from '../src/catalog-organization-workflows.mjs';
 import { financeWorkflows } from '../src/finance-workflows.mjs';
 import { operationsWorkflows } from '../src/operations-workflows.mjs';
 import { customerAliasWorkflows } from '../src/customer-alias-workflows.mjs';
@@ -11,7 +12,7 @@ import { takeHomeTrackingWorkflows } from '../src/take-home-tracking.mjs';
 
 test('all owner lanes lead to real forms and keep primary screens short',()=>{
   const routes=new Set(), seen=new Set();
-  const all=[...catalogWorkflows,...financeWorkflows,...operationsWorkflows,...customerAliasWorkflows,...routineWorkflows,...takeHomeTrackingWorkflows];
+  const all=[...catalogWorkflows,...catalogOrganizationWorkflows,...financeWorkflows,...operationsWorkflows,...customerAliasWorkflows,...routineWorkflows,...takeHomeTrackingWorkflows];
   function visit(buttons){
     for(const b of buttons.flat()){
       assert.ok(b.text.length<=61);

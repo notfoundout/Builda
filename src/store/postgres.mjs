@@ -236,10 +236,10 @@ export class PostgresStore {
     })));
   }
 
-  async state(ownerId, today = dayAt(Date.now()), {asOf=today}={}) {
+  async state(ownerId, today = dayAt(Date.now()), {asOf=today,client=this.pool}={}) {
     // A single PostgreSQL statement sees one MVCC snapshot. Separate pool
     // reads can pair a committed head with pre-commit events or vice versa.
-    const { rows: snapshot } = await this.pool.query(
+    const { rows: snapshot } = await client.query(
       `SELECT h.revision, e.owner_id, e.seq, e.id, e.created, e.event
          FROM builda_ledger_heads h
          LEFT JOIN builda_events e ON e.owner_id=h.owner_id
